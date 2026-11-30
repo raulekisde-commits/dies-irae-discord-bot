@@ -1878,6 +1878,49 @@ def top_winners(db_path: str) -> List[TopWinner]:
         conn.close()
 
 
+@dataclass
+class Estimate:
+    user_id: int
+    cards: int = 0          # cartas recibidas (tiradas y regaladas)
+    silver: int = 0         # Wuju + silver al valor MÁXIMO de cada carta (las malas restan)
+    embo: int = 0           # embo al valor máximo (aparte, no se convierte)
+    val: int = 0            # VAL (aparte)
+    bought: int = 0         # tiradas compradas
+    spent: int = 0          # Wuju gastado en comprar tiradas
+
+    @property
+    def net(self) -> int:
+        return self.silver - self.spent
+
+
+def estimated_earnings(db_path: str, user_id: Optional[int] = None) -> List[Estimate]:
+    """Ganancia estimada por persona: cada carta recibida vale su máximo de catálogo (wuju y silver 1:1, embo y VAL aparte),
+    menos lo gastado en comprar tiradas. No cuenta las cartas rechazadas sin devolución. Ordenado por neto, de mayor a menor."""
+    conn = _open(db_path)
+    try:
+        where, args = ("AND c.user_id = ?", (user_id,)) if user_id is not None else ("", ())
+        out: Dict[int, Estimate] = {}
+        for r in conn.execute(
+                "SELECT c.user_id, COUNT(*) AS n, "
+                "COALESCE(SUM(CASE WHEN p.cost_currency IN ('wuju', 'silver') THEN p.cost END), 0) AS silver, "
+                "COALESCE(SUM(CASE WHEN p.cost_currency = 'embo' THEN p.cost END), 0) AS embo, "
+                "COALESCE(SUM(CASE WHEN p.cost_currency = 'val' THEN p.cost END), 0) AS val "
+                "FROM wjp_cards c JOIN wjp_prizes p ON p.key = c.prize_key "
+                "WHERE NOT EXISTS (SELECT 1 FROM wjp_requests r WHERE r.card_id = c.id AND r.status = 'rejected' AND r.refunded = 0) "
+                f"{where} GROUP BY c.user_id", args):
+            u = int(r["user_id"])
+            out[u] = Estimate(u, int(r["n"]), int(r["silver"]), int(r["embo"]), int(r["val"]))
+        for r in conn.execute("SELECT user_id, COALESCE(SUM(spins), 0) AS s, COALESCE(SUM(cost), 0) AS c FROM wjp_ops "
+                              f"WHERE kind = 'buy' {where.replace('c.user_id', 'user_id')} GROUP BY user_id", args):
+            e = out.setdefault(int(r["user_id"]), Estimate(int(r["user_id"])))
+            e.bought, e.spent = int(r["s"]), int(r["c"])
+        rows = list(out.values())
+        rows.sort(key=lambda e: (e.net, e.embo), reverse=True)
+        return rows
+    finally:
+        conn.close()
+
+
 def silver_equivalent(by_currency: Dict[str, int]) -> int:
     """Wuju = silver 1:1, embo = 10.000. VAL no se convierte (se informa aparte)."""
     return (by_currency.get("wuju", 0) + by_currency.get("silver", 0) + by_currency.get("embo", 0) * EMBO_SILVER_VALUE)
