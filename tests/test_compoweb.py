@@ -262,3 +262,32 @@ class PlateArmorTests(unittest.TestCase):
                   "j": b("ARMOR_PLATE_KEEPER", "Judicator Armor"), "cloth": b("ARMOR_CLOTH_SET1", "Scholar Robe")}
         self.assertEqual(cw.plate_armors_by_party(parsed, builds),
                          [("Party 1", [("Royal Armor", 3), ("Judicator Armor", 1)]), ("Party 2", [])])
+
+
+class SlotBuild(unittest.TestCase):
+    def setUp(self):
+        self.db = os.path.join(tempfile.mkdtemp(), "t.db")
+        cw.init_schema(self.db)
+
+    def test_build_puesta_a_mano_pisa_la_de_la_web(self):
+        data = {"build": {"draft": {"name": "Hallowfall", "playstyle": "healer", "mainHand": {"itemId": "MAIN_HOLYSTAFF_AVALON__T8"}}}}
+        meta = cw.build_meta("b-new", data)
+        self.assertEqual((meta["name"], meta["playstyle"], meta["weapon"]), ("Hallowfall", "healer", "MAIN_HOLYSTAFF_AVALON"))
+        cw.set_slot_build(self.db, 7, 1, 2, meta)
+        parsed = {"title": "", "parties": [{"title": "Party 1", "slots": [["b-mace"], ["b-x", "b-mace"]]}],
+                  "weapons": {"b-mace": "MAIN_MACE"}, "builds": {"b-mace": {"name": "1H Mace", "playstyle": "dtank"}, "b-x": {"name": "Raro", "playstyle": ""}}}
+        out = cw.with_slot_builds(self.db, 7, parsed)
+        self.assertEqual(out["parties"][0]["slots"], [["b-mace"], ["b-new"]])
+        self.assertEqual(parsed["parties"][0]["slots"][1], ["b-x", "b-mace"])          # no toca el original
+        self.assertEqual(cw.build_usage(out)["b-new"], ["P1-2"])
+        self.assertEqual(out["weapons"]["b-new"], "MAIN_HOLYSTAFF_AVALON")
+        self.assertIs(cw.with_slot_builds(self.db, 8, parsed), parsed)                   # otra compo: sin cambios
+        self.assertTrue(cw.clear_slot_build(self.db, 7, 1, 2))
+        self.assertEqual(cw.slot_builds(self.db, 7), {})
+
+    def test_compo_sin_web(self):
+        cw.set_slot_build(self.db, 3, 2, 3, {"build_id": "b1", "name": "Mace", "playstyle": "tank", "weapon": "MAIN_MACE", "weapon_alts": []})
+        out = cw.with_slot_builds(self.db, 3, None)
+        self.assertEqual(len(out["parties"]), 2)
+        self.assertEqual(out["parties"][1]["slots"], [[], [], ["b1"]])
+        self.assertEqual(cw.build_list(out)[0]["positions"], ["P2-3"])
