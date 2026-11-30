@@ -1526,6 +1526,48 @@ class WujuponCog(commands.Cog):
         emb.set_footer(text="Cartas disponibles o reservadas · costo máximo de catálogo")
         await _say(interaction, embed=emb)
 
+    @estad.command(name="ganancia", description="(Admin) Ganancia estimada por Wujupón (valor máximo de cada carta − tiradas compradas)")
+    @app_commands.describe(usuario="Una persona (vacío = top de todos)")
+    async def stats_earnings(self, interaction: discord.Interaction, usuario: Optional[discord.Member] = None):
+        if not is_admin(interaction.user):
+            return await _say(interaction, "❌ Solo el dueño del servidor o un administrador.")
+        rows = await self.run(wdb.estimated_earnings, usuario.id if usuario else None)
+        f = eco.format_amount
+        note = "Cada carta a su valor máximo (Wuju y silver 1:1; las malas restan) − Wuju gastado en tiradas. Embo aparte."
+        if usuario is not None:
+            e = rows[0] if rows else wdb.Estimate(usuario.id)
+            emb = discord.Embed(title="🃏 Wujupón — ganancia estimada", color=GOLD, description=f"{usuario.mention}")
+            emb.add_field(name="💰 Premios (máximo)", value=f"**{f(e.silver)}** · {e.cards} cartas", inline=True)
+            emb.add_field(name="🛒 Tiradas compradas", value=f"**−{f(e.spent)}** · {e.bought} tiradas", inline=True)
+            emb.add_field(name="📊 Neto", value=f"**{'+' if e.net > 0 else ''}{f(e.net)}**", inline=True)
+            emb.add_field(name="🍾 Embo (aparte)", value=f"**{f(e.embo)}** embo", inline=True)
+            if e.val:
+                emb.add_field(name="VAL (aparte)", value=f"**{f(e.val)}** VAL", inline=True)
+            emb.set_footer(text=note)
+            return await _say(interaction, embed=emb)
+        from paging import PagedView, chunk
+        lines = [f"`{i}.` <@{e.user_id}> — **{'+' if e.net > 0 else ''}{f(e.net)}** (premios {f(e.silver)} − tiradas {f(e.spent)})"
+                 + (f" · 🍾 {f(e.embo)} embo" if e.embo else "") + (f" · {f(e.val)} VAL" if e.val else "")
+                 for i, e in enumerate(rows, start=1)]
+        pages = chunk(lines, 10)
+        embeds = []
+        for n, page in enumerate(pages, start=1):
+            emb = discord.Embed(title="🃏 Top Wujupón — ganancia estimada", color=GOLD,
+                                description="\n".join(page) or "Todavía nadie recibió cartas.")
+            emb.set_footer(text=note + (f" · Página {n}/{len(pages)}" if len(pages) > 1 else ""))
+            embeds.append(emb)
+        if len(embeds) > 1:
+            view = PagedView(embeds, owner_id=interaction.user.id)
+            msg = await _say(interaction, embed=embeds[0], view=view)
+            view.message = msg
+            if msg is None:
+                try:
+                    view.message = await interaction.original_response()
+                except Exception:
+                    pass
+            return
+        await _say(interaction, embed=embeds[0])
+
     @wj.command(name="stats", description="(Council) Ingresos, costos entregados y pendientes de Wujupón")
     async def stats(self, interaction: discord.Interaction):
         if not await self._council(interaction):

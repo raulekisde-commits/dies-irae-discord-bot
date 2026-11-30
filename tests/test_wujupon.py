@@ -1209,6 +1209,33 @@ class WujuponDiscordTests(DiscordBase):
         self.assertIn(f"<@{self.alice.id}>", e.description)
         self.assertIn("24,000,000", e.description)
 
+    def test_ganancia_estimada(self):
+        self.fund(self.alice, PRICE * 2)
+        wdb.buy_spins(self.db, self.alice.id, 2, "b1")
+        for k in ("wuju_2m", "weapon_73", "embo_50", "bad_wuju_300k", "casino_block"):
+            wdb.give_card(self.db, actor_id=1, user_id=self.alice.id, prize_key=k, reason="t")
+        cid = wdb.give_card(self.db, actor_id=1, user_id=self.alice.id, prize_key="weapon_73", reason="t")    # rechazada sin devolver: no cuenta
+        r = wdb.redeem(self.db, card_id=cid, user_id=self.alice.id, details="", request_key="w", guild_id=GUILD_ID)
+        wdb.reject_request(self.db, r.request.id, 1, refund=False)
+        wdb.give_card(self.db, actor_id=1, user_id=self.bob.id, prize_key="weapon_73", reason="t")
+        rows = wdb.estimated_earnings(self.db)
+        self.assertEqual([(e.user_id, e.cards, e.silver, e.embo, e.bought, e.spent, e.net) for e in rows],
+                         [(self.alice.id, 5, 2_600_000 + 8_000_000 - 300_000, 65, 2, PRICE * 2, 10_300_000 - PRICE * 2),
+                          (self.bob.id, 1, 8_000_000, 0, 0, 0, 8_000_000)])
+        self.assertEqual([e.user_id for e in wdb.estimated_earnings(self.db, self.bob.id)], [self.bob.id])
+        i = self.inter(self.council)
+        run(self.cog.stats_earnings.callback(self.cog, i, None))
+        self.assertIn("Solo el dueño", i.text)
+        i = self.inter(self.admin)
+        run(self.cog.stats_earnings.callback(self.cog, i, None))
+        e = i.response.sent[0][1]["embed"]
+        self.assertTrue(e.description.startswith(f"`1.` <@{self.alice.id}>"))
+        self.assertIn("🍾 65 embo", e.description)
+        i = self.inter(self.admin)
+        run(self.cog.stats_earnings.callback(self.cog, i, self.alice))
+        e = i.response.sent[0][1]["embed"]
+        self.assertIn("**65** embo", str(e.fields))
+
     def test_top_wujupon(self):
         import economy
         import efectos_db as edb
