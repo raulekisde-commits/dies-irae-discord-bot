@@ -68,7 +68,7 @@ class CatalogTests(unittest.TestCase):
                   for c in wdb.CATALOG]
         exp = wdb.expected_cost(prizes)
         silver = exp["wuju"] + exp["silver"] + exp["embo"] * wdb.EMBO_SILVER_VALUE
-        self.assertAlmostEqual(silver + exp["val"], 198_950.04, places=3)  # margen ≈ 60 % con la tirada a 500.000 (v16)
+        self.assertAlmostEqual(silver + exp["val"], 153_525.04, places=3)  # embo a la mitad (v19)
         self.assertLess(silver + exp["val"], wdb.DEFAULT_PRICE * 0.8)
 
     def test_flex_cta_ya_no_sale(self):
@@ -184,7 +184,7 @@ class WujuponDbTests(DbBase):
         hist = eco.get_history(self.db, 5)
         self.assertIn("Wujupón: Hasta 2.600.000 Wuju Coins", hist[0].reason)
         r = wdb.pull(self.db, 5, "p2", rng=FixedRng(offset_of("embo_100")))
-        self.assertEqual(embo_db.get_balance(self.db, 5), 130)
+        self.assertEqual(embo_db.get_balance(self.db, 5), 65)
         self.assertIn("Wujupón", embo_db.history(self.db, 5)[0][4])
         self.assertEqual(wdb.get_stats(self.db).paid.get("wuju"), 2_600_000)      # cuenta en las estadísticas
 
@@ -215,7 +215,7 @@ class WujuponDbTests(DbBase):
     def test_canje_automatico_embo(self):
         cid = self._card("embo_100")
         self.assertEqual(wdb.redeem(self.db, card_id=cid, user_id=5, details="", request_key="r", guild_id=GUILD_ID).status, "auto")
-        self.assertEqual(embo_db.get_balance(self.db, 5), 130)
+        self.assertEqual(embo_db.get_balance(self.db, 5), 65)
 
     def test_no_se_canjea_carta_ajena(self):
         cid = self._card("wuju_100k", uid=6)
@@ -1168,7 +1168,7 @@ class WujuponDiscordTests(DiscordBase):
             edb.apply_forced(self.db, card_id=cid, user_id=self.alice.id, prize_key=key, action=action, amount=amount, minutes=None)
         wuju, embo = wdb.money_stats(self.db)
         self.assertEqual((wuju.given, wuju.removed, wuju.net), (2_600_000, 300_000, 2_300_000))
-        self.assertEqual((embo.given, embo.removed, embo.net), (195, 15, 180))
+        self.assertEqual((embo.given, embo.removed, embo.net), (98, 15, 83))
         # premios con costo máximo: un arma entregada por encargo
         cid = wdb.give_card(self.db, actor_id=1, user_id=self.alice.id, prize_key="weapon_73", reason="t")
         r = wdb.redeem(self.db, card_id=cid, user_id=self.alice.id, details="", request_key="w", guild_id=GUILD_ID)
@@ -1184,7 +1184,7 @@ class WujuponDiscordTests(DiscordBase):
         run(self.cog.stats_money.callback(self.cog, i, None))
         e = i.response.sent[0][1]["embed"]
         self.assertIn("2,300,000", " ".join(v for _, v, _ in e.fields))
-        self.assertIn("4,100,000", " ".join(v for _, v, _ in e.fields))   # 2,3M + 180 embo × 10.000
+        self.assertIn("3,130,000", " ".join(v for _, v, _ in e.fields))   # 2,3M + 83 embo × 10.000
         i = self.inter(self.admin)
         run(self.cog.stats_prizes.callback(self.cog, i, None))
         e = i.response.sent[0][1]["embed"]
@@ -1220,7 +1220,7 @@ class WujuponDiscordTests(DiscordBase):
         wdb.give_card(self.db, actor_id=1, user_id=self.bob.id, prize_key="weapon_73", reason="t")
         rows = wdb.estimated_earnings(self.db)
         self.assertEqual([(e.user_id, e.cards, e.silver, e.embo, e.bought, e.spent, e.net) for e in rows],
-                         [(self.alice.id, 5, 2_600_000 + 8_000_000 - 300_000, 65, 2, PRICE * 2, 10_300_000 - PRICE * 2),
+                         [(self.alice.id, 5, 2_600_000 + 8_000_000 - 300_000, 33, 2, PRICE * 2, 10_300_000 - PRICE * 2),
                           (self.bob.id, 1, 8_000_000, 0, 0, 0, 8_000_000)])
         self.assertEqual([e.user_id for e in wdb.estimated_earnings(self.db, self.bob.id)], [self.bob.id])
         i = self.inter(self.council)
@@ -1230,11 +1230,11 @@ class WujuponDiscordTests(DiscordBase):
         run(self.cog.stats_earnings.callback(self.cog, i, None))
         e = i.response.sent[0][1]["embed"]
         self.assertTrue(e.description.startswith(f"`1.` <@{self.alice.id}>"))
-        self.assertIn("🍾 65 embo", e.description)
+        self.assertIn("🍾 33 embo", e.description)
         i = self.inter(self.admin)
         run(self.cog.stats_earnings.callback(self.cog, i, self.alice))
         e = i.response.sent[0][1]["embed"]
-        self.assertIn("**65** embo", str(e.fields))
+        self.assertIn("**33** embo", str(e.fields))
 
     def test_top_wujupon(self):
         import economy

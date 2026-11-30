@@ -54,8 +54,8 @@ CATALOG = [
      "Te llega la foto en el canal +18, como spoiler, y se borra a los 60 s.", 0),
     ("wuju_100k", "Hasta 130.000 Wuju Coins", "common", 5000, "Bot", "wuju", 130_000, 130_000, "wuju", 0,
      "Se acreditan al instante en tu balance: un monto al azar entre 1 y 130.000.", 0),
-    ("embo_50", "Hasta 65 de embo", "common", 3000, "Bot", "embo", 65, 65, "embo", 0,
-     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 65.", 0),
+    ("embo_50", "Hasta 33 de embo", "common", 3000, "Bot", "embo", 33, 33, "embo", 0,
+     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 33.", 0),
     ("mute_chat_5", "Mute de chat 15 min", "common", 3500, "Bot", None, 0, 0, "", 1,
      "Le muteás el chat a un jugador por 15 minutos. Si ya estaba muteado, se suma." + SHIELD_NOTE, 0),
     ("mute_voice_5", "Mute de voice 15 min", "common", 3500, "Bot", None, 0, 0, "", 1,
@@ -99,8 +99,8 @@ CATALOG = [
      "En Party PRIO 1 jugás con la build que quieras.", 0),
     ("wuju_500k", "Hasta 650.000 Wuju Coins", "rare", 2500, "Bot", "wuju", 650_000, 650_000, "wuju", 0,
      "Se acreditan al instante en tu balance: un monto al azar entre 1 y 650.000.", 0),
-    ("embo_100", "Hasta 130 de embo", "rare", 4000, "Bot", "embo", 130, 130, "embo", 0,
-     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 130.", 0),
+    ("embo_100", "Hasta 65 de embo", "rare", 4000, "Bot", "embo", 65, 65, "embo", 0,
+     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 65.", 0),
     ("freeze_30m", "Congelar balance 30 min", "rare", 1000, "Bot", None, 0, 0, "", 1,
      "Durante 30 min el jugador no puede cobrar, jugar al casino, usar give-money ni el Guild Shop. Los splits le llegan igual."
      + SHIELD_NOTE, 0),
@@ -169,8 +169,8 @@ CATALOG = [
      "Un pecho 6.3 del Guild Shop de hasta 2M.", 0),
     ("wuju_2m", "Hasta 2.600.000 Wuju Coins", "epic", 400, "Bot", "wuju", 2_600_000, 2_600_000, "wuju", 0,
      "Se acreditan al instante en tu balance: un monto al azar entre 1 y 2.600.000.", 0),
-    ("embo_500", "Hasta 650 de embo", "epic", 1300, "Bot", "embo", 650, 650, "embo", 0,
-     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 650.", 0),
+    ("embo_500", "Hasta 325 de embo", "epic", 1300, "Bot", "embo", 325, 325, "embo", 0,
+     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 325.", 0),
     ("freeze_2h", "Congelar balance 2 h", "epic", 800, "Bot", None, 0, 0, "", 1,
      "Durante 2 h el jugador no puede cobrar, jugar al casino, usar give-money ni el Guild Shop. Los splits le llegan igual."
      + SHIELD_NOTE, 0),
@@ -218,8 +218,8 @@ CATALOG = [
      "Armás una bomb con 5 personas a elección.", 0),
     ("cta_free_mount", "CTA con montura de combate libre", "legendary", 200, "Staff", None, 0, 0, "", 0,
      "Vas a una CTA con la montura de combate que quieras. La montura la ponés vos, no el staff.", 0),
-    ("embo_1000", "Hasta 1.300 de embo", "legendary", 200, "Bot", "embo", 1_300, 1_300, "embo", 0,
-     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 1.300.", 0),
+    ("embo_1000", "Hasta 650 de embo", "legendary", 200, "Bot", "embo", 650, 650, "embo", 0,
+     "Se acreditan al instante en tu balance de embo: un monto al azar entre 1 y 650.", 0),
     ("freeze_12h", "Congelar balance 12 h", "legendary", 300, "Bot", None, 0, 0, "", 1,
      "Durante 12 h el jugador no puede cobrar, jugar al casino, usar give-money ni el Guild Shop. Los splits le llegan igual."
      + SHIELD_NOTE, 0),
@@ -332,7 +332,7 @@ def parse_effect(handler: Optional[str]) -> Optional[Tuple[str, Optional[float]]
     return parts[1], (float(parts[2]) if len(parts) > 2 else None)
 
 
-CATALOG_VERSION = 18
+CATALOG_VERSION = 19
 # Cartas que cambió cada versión: al actualizar, solo esas vuelven a tomar lo del código (aunque el Council las haya editado).
 # Versión 2 = catálogo completo nuevo (se resetean todas).
 CATALOG_CHANGES = {
@@ -374,6 +374,7 @@ CATALOG_CHANGES = {
          "clean_casino_24h", "clean_freeze_2h", "clean_chat_6h", "clean_voice_6h", "clean_casino_72h", "clean_freeze_12h",
          "mute_15", "voice_mute_15", "casino_block_6h", "casino_open", "casino_close", "party_switch", "party1_slot",
          "shield_12h", "shield_24h", "purge_shield", "craft_alter_7d", "custom_bomb", "coinflip_20m"),   # limpiezas parciales por tier
+    19: ("embo_50", "embo_100", "embo_500", "embo_1000"),   # premios de embo a la mitad
 }
 
 SCHEMA = """
