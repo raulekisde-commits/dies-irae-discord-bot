@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS compoweb_parsed (
 CREATE TABLE IF NOT EXISTS compoweb_builds (
     build_id TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_ts REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS compoweb_slot_builds (
+    composition_id INTEGER NOT NULL, party_no INTEGER NOT NULL, position_no INTEGER NOT NULL,
+    build_id TEXT NOT NULL, name TEXT NOT NULL, playstyle TEXT NOT NULL DEFAULT '', weapon TEXT NOT NULL DEFAULT '', weapon_alts_json TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (composition_id, party_no, position_no)
+);
 """
 
 
@@ -336,6 +341,71 @@ def apply_update(db_path: str, composition_id: int, defs: List[dict], now_iso: s
             conn.execute("UPDATE cta_compositions SET updated_at=? WHERE id=?", (now_iso, composition_id))
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------- build puesta a mano en una posición (pisa lo que trae la web)
+def build_meta(build_id: str, data: dict) -> dict:
+    """Datos mínimos de una build bajada de la API para usarla en una posición."""
+    name, play, _ = build_summary(data)
+    weapon = _base_item(weapon_of(data))
+    return {"build_id": build_id, "name": name or "Build", "playstyle": play, "weapon": weapon, "weapon_alts": weapon_alts_of(data, weapon)}
+
+
+def set_slot_build(db_path: str, composition_id: int, party_no: int, position_no: int, meta: dict) -> None:
+    conn = connect(db_path)
+    try:
+        conn.execute("INSERT INTO compoweb_slot_builds(composition_id,party_no,position_no,build_id,name,playstyle,weapon,weapon_alts_json) VALUES (?,?,?,?,?,?,?,?) "
+                     "ON CONFLICT(composition_id,party_no,position_no) DO UPDATE SET build_id=excluded.build_id, name=excluded.name, playstyle=excluded.playstyle, "
+                     "weapon=excluded.weapon, weapon_alts_json=excluded.weapon_alts_json",
+                     (composition_id, party_no, position_no, meta["build_id"], meta["name"], meta.get("playstyle") or "", meta.get("weapon") or "",
+                      json.dumps(meta.get("weapon_alts") or [])))
+    finally:
+        conn.close()
+
+
+def clear_slot_build(db_path: str, composition_id: int, party_no: int, position_no: int) -> bool:
+    conn = connect(db_path)
+    try:
+        return conn.execute("DELETE FROM compoweb_slot_builds WHERE composition_id=? AND party_no=? AND position_no=?",
+                            (composition_id, party_no, position_no)).rowcount > 0
+    finally:
+        conn.close()
+
+
+def slot_builds(db_path: str, composition_id: int) -> Dict[Tuple[int, int], dict]:
+    conn = connect(db_path)
+    try:
+        rows = conn.execute("SELECT * FROM compoweb_slot_builds WHERE composition_id=?", (composition_id,)).fetchall()
+    finally:
+        conn.close()
+    return {(int(r["party_no"]), int(r["position_no"])): {"build_id": r["build_id"], "name": r["name"], "playstyle": r["playstyle"], "weapon": r["weapon"],
+                                                         "weapon_alts": json.loads(r["weapon_alts_json"] or "[]")} for r in rows}
+
+
+def apply_slot_builds(parsed: Optional[dict], overrides: Dict[Tuple[int, int], dict]) -> Optional[dict]:
+    """Copia de la compo con la build puesta a mano en cada posición (reemplaza las builds de esa posición). Sin compo de la web arma una vacía."""
+    if not overrides:
+        return parsed
+    out = json.loads(json.dumps(parsed)) if parsed else {"title": "", "parties": [], "weapons": {}, "builds": {}}
+    out.setdefault("weapons", {}); out.setdefault("builds", {}); out.setdefault("weapon_alts", {})
+    for (pn, pos), m in sorted(overrides.items()):
+        while len(out["parties"]) < pn:
+            out["parties"].append({"title": f"Party {len(out['parties']) + 1}", "slots": []})
+        slots = out["parties"][pn - 1].setdefault("slots", [])
+        while len(slots) < pos:
+            slots.append([])
+        bid = m["build_id"]
+        slots[pos - 1] = [bid]
+        out["builds"][bid] = {"name": m["name"], "playstyle": m.get("playstyle") or ""}
+        if m.get("weapon"):
+            out["weapons"][bid] = m["weapon"]
+        if m.get("weapon_alts"):
+            out["weapon_alts"][bid] = m["weapon_alts"]
+    return out
+
+
+def with_slot_builds(db_path: str, composition_id: int, parsed: Optional[dict]) -> Optional[dict]:
+    return apply_slot_builds(parsed, slot_builds(db_path, composition_id))
 
 
 # ---------------------------------------------------------------- ver las builds (sin volver a consultar el sitio)

@@ -4233,6 +4233,20 @@ def cta_legacy_window_end(run: dict, snapshot: dict):
     return _cta_parse_dt(run["created_at"]) + timedelta(minutes=CTA_LEGACY_MINUTES)
 
 
+CTA_CORE_ROLE_ID = 1576753807914705078
+CTA_CORE_PARTIES = (1, 2)
+
+
+def cta_core_error(member, slot: dict, snapshot: dict, run: dict) -> Optional[str]:
+    """/cta: la Party 1 y 2 son solo para el rol Core (además del rol que pide cada posición) hasta que se use «!liberar1y2»."""
+    if run.get("kind") == "content" or not snapshot.get("core_p12") or int(slot["party_no"]) not in CTA_CORE_PARTIES:
+        return None
+    if any(r.id == CTA_CORE_ROLE_ID for r in getattr(member, "roles", [])):
+        return None
+    return (f"🔒 La **Party 1 y 2** son solo para <@&{CTA_CORE_ROLE_ID}>. Anotate en otra party "
+            f"(el Staff las puede abrir con `!liberar1y2`).")
+
+
 cta_legacy_tasks: set = set()
 
 
@@ -4617,10 +4631,11 @@ def cta_board_specs(run: dict) -> list:
         status = ("🔒 **Inscripciones cerradas** · esta es la composición final" if run.get("kind") == "content" else
                   "🔒 **Inscripciones cerradas** · esta es la composición final · el masseo sigue hasta que Council o Caller cierren la CTA")
     builds_line = f"\n🔗 [Builds]({snapshot['builds_url']})" if snapshot.get("builds_url") else ""
-    legacy_line = ""
+    legacy_line = (f"\n🔒 **Party 1 y 2 solo para <@&{CTA_CORE_ROLE_ID}>** (se abren con `!liberar1y2`)"
+                   if is_open and run.get("kind") != "content" and snapshot.get("core_p12") else "")
     legacy_end = cta_legacy_window_end(run, snapshot) if is_open and run.get("kind") != "content" else None
     if legacy_end is not None and datetime.now(timezone.utc) < legacy_end:
-        legacy_line = (f"\n⏳ **Party 1 solo para <@&{CTA_LEGACY_ROLE_ID}>** hasta las <t:{int(legacy_end.timestamp())}:t> "
+        legacy_line += (f"\n⏳ **Party 1 solo para <@&{CTA_LEGACY_ROLE_ID}>** hasta las <t:{int(legacy_end.timestamp())}:t> "
                        f"(<t:{int(legacy_end.timestamp())}:R>)")
     bombs = cu.bomb_list(DB_PATH, int(run["id"]))
     cls = cu.cl_list(DB_PATH, int(run["id"]))
@@ -4699,6 +4714,8 @@ def cta_instructions_text(run: dict, total: int) -> str:
         f"• Staff: etiquetá a alguien y escribí el número (`@persona 21`) para anotarlo, o `@persona -21` para sacarlo.\n"
         f"• Para salir, escribí `-` y tu número (ejemplo: `-21`) o `salir`.\n"
         f"• Las posiciones con 🔒 piden ciertos roles.\n"
+        + ("• 🔒 La **Party 1 y 2** son solo para el rol Core (Staff: `!liberar1y2` las abre para todos).\n"
+           if json.loads(run["snapshot_json"]).get("core_p12") and run.get("kind") != "content" else "")
         + (f"• ⏳ Los primeros {CTA_LEGACY_MINUTES} minutos la **Party 1** es solo para el rol Legacy.\n"
            if json.loads(run["snapshot_json"]).get("legacy_first") else "") +
         ("• 🔒 La **Party 3 y 4** se abren cuando la **Party 1 y 2** estén completas.\n"
@@ -5994,6 +6011,7 @@ CTA_ADD_TIME_RE = re.compile(r"^!agregartiempo\b\s*(.*)$", re.I | re.S)
 CTA_VOICE_RE = re.compile(r"^!voice\s*$", re.I)
 CTA_LOCK_RE = re.compile(r"^!(un)?lock\b\s*(.*)$", re.I | re.S)
 CTA_FREE_RE = re.compile(r"^!(no)?libre\b\s*(.*)$", re.I | re.S)
+CTA_FREE_CORE_RE = re.compile(r"^!liberar\s*1\s*y\s*2\s*$", re.I)
 CTA_FLEX_RE = re.compile(r"^!flex\b\s*(.*)$", re.I | re.S)
 
 
@@ -6113,6 +6131,34 @@ async def cta_add_time(message: discord.Message, run: dict, arg: str):
         return await cta_reply_short(message, text, 12)
     try:
         await message.channel.send(text, allowed_mentions=CTA_NO_PINGS)
+    except discord.HTTPException:
+        pass
+
+
+async def cta_free_core_parties(message: discord.Message, run: dict):
+    """«!liberar1y2» dentro del hilo: la Party 1 y 2 dejan de ser solo para Core en esta CTA (Staff, Caller, Council).
+    Los roles que pide cada posición (tank, healer, dps…) se siguen respetando."""
+    if not cta_is_organizer(message.author):
+        return await cta_reply_short(message, "Solo Staff, Caller y Council pueden usar `!liberar1y2`.", 8)
+    rid = int(run["id"])
+    with db_immediate() as conn:
+        row = conn.execute("SELECT snapshot_json FROM cta_runs WHERE id=?", (rid,)).fetchone()
+        snapshot = json.loads(row[0]) if row else {}
+        was = bool(snapshot.get("core_p12"))
+        if was:
+            snapshot["core_p12"] = False
+            conn.execute("UPDATE cta_runs SET snapshot_json=? WHERE id=?", (json.dumps(snapshot, ensure_ascii=False), rid))
+    if not was:
+        return await cta_reply_short(message, "La Party 1 y 2 ya están abiertas para todos en esta CTA.", 8)
+    cta_audit(int(run["guild_id"]), message.author.id, "cta_free_core_parties", rid)
+    cta_request_board_refresh(rid)
+    try:
+        await cta_refresh_panel(bot, rid)
+    except Exception as exc:
+        print(f"CTA #{rid}: no pude actualizar el panel tras !liberar1y2: {exc}")
+    try:
+        await message.channel.send("🔓 La **Party 1 y 2** ya no son solo para Core: cualquiera puede anotarse (respetando el rol de cada posición).",
+                                   allowed_mentions=CTA_NO_PINGS)
     except discord.HTTPException:
         pass
 
@@ -6285,6 +6331,9 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
     if lock_cmd:
         await cta_role_lock_command(message, run, bool(lock_cmd.group(1)), lock_cmd.group(2))
         return True
+    if CTA_FREE_CORE_RE.match((message.content or "").strip()):
+        await cta_free_core_parties(message, run)
+        return True
     free_cmd = CTA_FREE_RE.match((message.content or "").strip())
     if free_cmd:
         await cta_role_lock_command(message, run, bool(free_cmd.group(1)), free_cmd.group(2), free=True)
@@ -6427,8 +6476,8 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
         if order_err:
             await cta_reply_short(message, order_err, 12)
             return True
-    lock_err = cta_role_lock_error(member, slot, snapshot, run_id, message.guild)
-    if lock_err:                                   # !lock: no se saltea con cartas; solo el Staff puede anotarlo a mano
+    lock_err = cta_role_lock_error(member, slot, snapshot, run_id, message.guild) or cta_core_error(member, slot, snapshot, run)
+    if lock_err:                                   # !lock y Party 1-2 de Core: no se saltean con cartas; solo el Staff puede anotarlo a mano
         await cta_reply_short(message, lock_err, 12)
         return True
     legacy_err = cta_legacy_error(member, slot, snapshot, run)
@@ -7030,6 +7079,54 @@ class CTASlotOptionsView(discord.ui.View):
         await self._show(interaction, cta_remove_slot_option(int(self.composition["id"]), int(self.slot["id"]), name), "composition_slot_option_remove", name)
 
 
+class CTASlotBuildModal(discord.ui.Modal, title="Build de la posición"):
+    link = discord.ui.TextInput(label="Link de la build en albionzvz.com", max_length=300, required=False,
+                                placeholder="https://www.albionzvz.com/... · vacío o «quitar» = volver a la de la compo")
+
+    def __init__(self, composition: dict, slot: dict, actor_id: int):
+        super().__init__()
+        self.composition, self.slot, self.actor_id = composition, slot, actor_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        cid, gid = int(self.composition["id"]), int(self.composition["guild_id"])
+        pn, pos = int(self.slot["party_no"]), int(self.slot["position_no"])
+        text = str(self.link.value or "").strip()
+        if not text or text.casefold() == "quitar":
+            removed = await asyncio.to_thread(compoweb.clear_slot_build, DB_PATH, cid, pn, pos)
+            if removed:
+                cta_audit(gid, interaction.user.id, "composition_slot_build_clear", details=f"comp={cid}; P{pn}-{pos}")
+            return await interaction.response.send_message(
+                f"✅ P{pn}-{pos} vuelve a usar la build de la compo. El nombre y el rol se restauran con `/compo actualizar`." if removed
+                else f"P{pn}-{pos} no tenía una build puesta a mano.", ephemeral=True)
+        bid = compoweb.comp_id_from(text)
+        if not bid:
+            return await interaction.response.send_message("No encontré el ID de la build en ese link.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            data = await asyncio.to_thread(compoweb.fetch_build, DB_PATH, bid, True)
+            meta = compoweb.build_meta(bid, data)
+        except compoweb.WebError as exc:
+            return await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+        except Exception as exc:
+            print(f"Build de la posición {bid}: {exc!r}")
+            return await interaction.followup.send("❌ No pude leer esa build (¿el link es de una build?).", ephemeral=True)
+        await asyncio.to_thread(compoweb.set_slot_build, DB_PATH, cid, pn, pos, meta)
+        guild = interaction.guild
+        names = _armas.weapon_names(DB_PATH, gid)
+        role_icon = (lambda rid: compoweb.icon_of_role(guild.get_role(int(rid)))) if guild is not None else None
+        defs, notes = compoweb.build_slot_defs(compoweb.apply_slot_builds(None, {(1, 1): meta}), {}, lambda w: _armas.role_for(DB_PATH, gid, w),
+                                               lambda l: _armas.discord_role_for(DB_PATH, gid, l), lambda w: names.get(w), role_icon)
+        d = defs[0]
+        role_name = cta_name_with_options(d["role_name"], cta_slot_options(int(self.slot["id"])))
+        db_execute("UPDATE cta_slots SET role_name=?, emoji=?, access_mode=?, role_ids_json=?, access_match='any' WHERE id=? AND composition_id=?",
+                   (role_name, d["emoji"], d["access_mode"], json.dumps(d["role_ids"]), self.slot["id"], cid))
+        db_execute("UPDATE cta_compositions SET updated_at=? WHERE id=?", (cta_now_iso(), cid))
+        cta_audit(gid, interaction.user.id, "composition_slot_build_set", details=f"comp={cid}; P{pn}-{pos}; build={bid}")
+        extra = cta_web_notes_text(notes, [])
+        await interaction.followup.send((f"✅ P{pn}-{pos} ahora usa la build **{meta['name']}** (se conserva al hacer `/compo actualizar`)."
+                                         + ("\n" + extra if extra else "") + cta_active_notice(cid))[:1990], ephemeral=True)
+
+
 class CTACompositionEditorView(discord.ui.View):
     def __init__(self, composition: dict, actor_id: int, party_filter: Optional[int] = None):
         super().__init__(timeout=300)
@@ -7061,7 +7158,9 @@ class CTACompositionEditorView(discord.ui.View):
         party_access = discord.ui.Button(label="Restringir party", style=discord.ButtonStyle.secondary, emoji="🛡️")
         move = discord.ui.Button(label="Mover / reordenar", style=discord.ButtonStyle.primary, emoji="↕️", disabled=not options)
         option = discord.ui.Button(label="Opciones del slot", style=discord.ButtonStyle.primary, emoji="🔀", disabled=not options)
+        build_link = discord.ui.Button(label="Link de build", style=discord.ButtonStyle.secondary, emoji="🔗", disabled=not options)
         option.callback = self.slot_options
+        build_link.callback = self.slot_build_link
         add.callback = self.add_slot
         bulk.callback = self.bulk_add
         edit_party.callback = self.edit_party
@@ -7071,7 +7170,7 @@ class CTACompositionEditorView(discord.ui.View):
         preview.callback = self.preview
         party_access.callback = self.configure_party_access
         move.callback = self.move_slot
-        for item in (add, bulk, edit_party, edit, access, delete, preview, move, option):
+        for item in (add, bulk, edit_party, edit, access, delete, preview, move, option, build_link):
             self.add_item(item)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -7138,6 +7237,14 @@ class CTACompositionEditorView(discord.ui.View):
         builds = await cta_comp_build_names(self.composition, slot)
         view = CTASlotOptionsView(self.composition, slot, interaction.user.id, builds)
         await interaction.response.send_message(view.text(), view=view, ephemeral=True)
+
+    async def slot_build_link(self, interaction: discord.Interaction):
+        slot = self._current_slot()
+        if not slot:
+            return await interaction.response.send_message("Elegí primero una posición.", ephemeral=True)
+        if compoweb is None:
+            return await interaction.response.send_message("Las builds de AlbionZvZ no están disponibles ahora (revisá el log).", ephemeral=True)
+        await interaction.response.send_modal(CTASlotBuildModal(self.composition, slot, interaction.user.id))
 
     async def delete_slot(self, interaction: discord.Interaction):
         slot = self._current_slot()
@@ -7418,17 +7525,18 @@ except Exception:
     print("No se pudo cargar la importación desde AlbionZvZ (compoweb.py):\n" + _tb.format_exc())
 
 
-def cta_web_load(guild_id: int, web_id: str, force: bool):
+def cta_web_load(guild_id: int, web_id: str, force: bool, comp_id: Optional[int] = None):
     """(Bloqueante: usar con asyncio.to_thread.) Lee la compo y arma las posiciones. El arma de cada build viene en la propia página;
     solo se consulta la API de una build si la página no trae su arma."""
     parsed = compoweb.fetch_comp(web_id)
-    ids = [bid for party in parsed["parties"] for slot in party["slots"] for bid in slot
-           if bid != compoweb.FILL_BATTLEMOUNT_ID and bid not in parsed.get("weapons", {})]
+    patched = compoweb.with_slot_builds(DB_PATH, comp_id, parsed) if comp_id else parsed      # las builds puestas a mano en una posición pisan las de la web
+    ids = [bid for party in patched["parties"] for slot in party["slots"] for bid in slot
+           if bid != compoweb.FILL_BATTLEMOUNT_ID and bid not in patched.get("weapons", {})]
     builds, failed = compoweb.fetch_builds(DB_PATH, ids, force=force) if ids else ({}, [])
     names = _armas.weapon_names(DB_PATH, guild_id)
     guild = bot.get_guild(guild_id)
     role_icon = (lambda rid: compoweb.icon_of_role(guild.get_role(int(rid)))) if guild is not None else None      # la posición lleva el ícono de su rol de permiso
-    defs, notes = compoweb.build_slot_defs(parsed, builds, lambda w: _armas.role_for(DB_PATH, guild_id, w),
+    defs, notes = compoweb.build_slot_defs(patched, builds, lambda w: _armas.role_for(DB_PATH, guild_id, w),
                                            lambda l: _armas.discord_role_for(DB_PATH, guild_id, l), lambda w: names.get(w), role_icon)
     return parsed, defs, notes, failed, len(parsed.get("weapons", {}))
 
@@ -7528,7 +7636,7 @@ async def compo_actualizar(interaction: discord.Interaction, nombre: str):
         return await interaction.response.send_message(f"Se actualizó hace poco: esperá {wait // 60 + 1} min para volver a consultar el sitio.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     try:
-        parsed, defs, notes, failed, n_builds = await asyncio.to_thread(cta_web_load, interaction.guild_id, link["web_id"], True)
+        parsed, defs, notes, failed, n_builds = await asyncio.to_thread(cta_web_load, interaction.guild_id, link["web_id"], True, comp["id"])
     except compoweb.WebError as exc:
         return await interaction.followup.send(f"❌ {exc}", ephemeral=True)
     except Exception as exc:
@@ -7560,13 +7668,13 @@ compo_actualizar.autocomplete("nombre")(cta_name_autocomplete)
 async def cta_comp_parsed(comp: dict):
     """Datos de la compo importada, guardados la primera vez (así ver las builds no vuelve a consultar el sitio). None si no viene de la web."""
     link = await asyncio.to_thread(compoweb.link_for, DB_PATH, comp["id"])
-    if not link:
-        return None
-    parsed = await asyncio.to_thread(compoweb.load_parsed, DB_PATH, comp["id"])
-    if parsed is None:
-        parsed = await asyncio.to_thread(compoweb.fetch_comp, link["web_id"])
-        await asyncio.to_thread(compoweb.save_parsed, DB_PATH, comp["id"], parsed)
-    return parsed
+    parsed = None
+    if link:
+        parsed = await asyncio.to_thread(compoweb.load_parsed, DB_PATH, comp["id"])
+        if parsed is None:
+            parsed = await asyncio.to_thread(compoweb.fetch_comp, link["web_id"])
+            await asyncio.to_thread(compoweb.save_parsed, DB_PATH, comp["id"], parsed)
+    return await asyncio.to_thread(compoweb.with_slot_builds, DB_PATH, comp["id"], parsed)      # con las builds puestas a mano en cada posición
 
 
 async def cta_expected_weapons(run_id: int) -> dict:
@@ -7610,6 +7718,7 @@ async def cta_build_autocomplete(interaction: discord.Interaction, current: str)
         return []
     comp = cta_get_composition(interaction.guild_id, str(name))
     parsed = await asyncio.to_thread(compoweb.load_parsed, DB_PATH, comp["id"]) if comp else None
+    parsed = await asyncio.to_thread(compoweb.with_slot_builds, DB_PATH, comp["id"], parsed) if comp else None
     if not parsed:
         return []
     cur = (current or "").strip().casefold()
@@ -7842,6 +7951,7 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
     snapshot = cta_snapshot_from_comp(comp)
     snapshot["lock_p34"], snapshot["dps_last"] = bool(lock_p34), bool(dps_last)
     snapshot["reserve_msgs"] = CTA_PANEL_MESSAGES if kind == "cta" else 0
+    snapshot["core_p12"] = kind == "cta"                        # Party 1 y 2 solo para Core hasta «!liberar1y2»
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         cur = conn.execute("INSERT INTO cta_runs(guild_id,composition_id,composition_name,snapshot_json,channel_id,created_by,created_at,closes_at,status,track,title,kind) VALUES (?,?,?,?,?,?,?,?, 'open', 1, ?, ?)",
                            (guild.id, comp["id"], comp["name"], json.dumps(snapshot, ensure_ascii=False), channel.id, creator_id, now.isoformat(), close_at.isoformat(), title,
@@ -8376,6 +8486,7 @@ HELP_SECTIONS = [
         ("`!lock @Rol` · `!unlock [@Rol]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: bloquea un rol de permiso (ej. `!lock @Healer`, también por nombre y varios separados por coma). Quien tenga ese rol solo puede anotarse en posiciones de ese rol, aunque tenga otros. Dura hasta `!unlock @Rol` (o `!unlock` para todos). El Staff igual puede anotarlo a mano. `!lock` solo muestra los bloqueos."),
         ("`!libre @Rol` · `!nolibre [@Rol]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: libera un rol de permiso (ej. `!libre @Tank`, también por nombre y varios separados por coma). Cualquiera puede anotarse en posiciones de ese rol aunque no lo tenga. El `!lock` tiene prioridad. Dura hasta `!nolibre @Rol` (o `!nolibre` para todos). `!libre` solo muestra los roles libres."),
         ("`!voice`", "Staff, Caller, Council", "Dentro del hilo de la CTA: quién está en el canal de voz de la CTA sin estar anotado y quién está anotado (posición, Bomb o CL) sin estar en voz."),
+        ("`!liberar1y2`", "Staff, Caller, Council", "Dentro del hilo de la CTA: en cada /cta la Party 1 y 2 son solo para el rol Core; esto las abre para todos en esa CTA. Se sigue respetando el rol que pide cada posición (tank, healer, dps…)."),
         ("`!agregartiempo [minutos]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: suma tiempo a la inscripción abierta (10 min si no ponés cuántos; ej: `!agregartiempo 15` o `1h`). Máx. 2 horas por vez."),
         ("`21`", "Todos", "Te anota en la posición 21 (si escribís otro número libre, te cambia)."),
         ("`-21` · `salir`", "Todos", "Te saca de la posición 21 / de donde estés."),
