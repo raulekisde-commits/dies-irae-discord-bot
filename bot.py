@@ -7528,7 +7528,7 @@ except Exception:
 def cta_web_load(guild_id: int, web_id: str, force: bool, comp_id: Optional[int] = None):
     """(Bloqueante: usar con asyncio.to_thread.) Lee la compo y arma las posiciones. El arma de cada build viene en la propia página;
     solo se consulta la API de una build si la página no trae su arma."""
-    parsed = compoweb.fetch_comp(web_id)
+    parsed = compoweb.fetch_comp(web_id, DB_PATH)
     patched = compoweb.with_slot_builds(DB_PATH, comp_id, parsed) if comp_id else parsed      # las builds puestas a mano en una posición pisan las de la web
     ids = [bid for party in patched["parties"] for slot in party["slots"] for bid in slot
            if bid != compoweb.FILL_BATTLEMOUNT_ID and bid not in patched.get("weapons", {})]
@@ -7552,8 +7552,8 @@ def cta_web_notes_text(notes: dict, failed: list) -> str:
     return "\n".join(out)
 
 
-@compo_group.command(name="importar", description="Importar una compo de albionzvz.com como composición del bot")
-@app_commands.describe(nombre="Nombre que va a tener la composición en el bot", link="Link de la compo en albionzvz.com",
+@compo_group.command(name="importar", description="Importar una compo de albionzvz.com o de la web de Smogg como composición del bot")
+@app_commands.describe(nombre="Nombre que va a tener la composición en el bot", link="Link de la compo en albionzvz.com o de la web de Smogg",
                        content="true = composición para /content (por defecto false)")
 async def compo_importar(interaction: discord.Interaction, nombre: str, link: str, content: bool = False):
     if compoweb is None:
@@ -7567,7 +7567,7 @@ async def compo_importar(interaction: discord.Interaction, nombre: str, link: st
         return await interaction.response.send_message("Ya existe una composición con ese nombre. Para refrescarla desde la web usá `/compo actualizar`.", ephemeral=True)
     web_id = compoweb.comp_id_from(link)
     if not web_id:
-        return await interaction.response.send_message("No encontré el ID de la compo en ese link (tiene que ser `albionzvz.com/comps/…`).", ephemeral=True)
+        return await interaction.response.send_message("No encontré la compo en ese link (tiene que ser `albionzvz.com/comps/…` o el link «Compartir con el bot» de la web de Smogg).", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     try:
         parsed, defs, notes, failed, n_builds = await asyncio.to_thread(cta_web_load, interaction.guild_id, web_id, False)
@@ -7576,7 +7576,7 @@ async def compo_importar(interaction: discord.Interaction, nombre: str, link: st
     except Exception as exc:
         print(f"/compo importar: {exc!r}")
         return await interaction.followup.send("❌ No pude importar la compo (formato inesperado).", ephemeral=True)
-    url = f"{compoweb.SITE}/comps/{web_id}"
+    url = compoweb.web_url(web_id)
     try:
         cid = await asyncio.to_thread(compoweb.create_composition, DB_PATH, interaction.guild_id, name, interaction.user.id, url, defs, cta_now_iso())
     except sqlite3.IntegrityError:
@@ -7587,7 +7587,7 @@ async def compo_importar(interaction: discord.Interaction, nombre: str, link: st
         db_execute("UPDATE cta_compositions SET content=1 WHERE id=?", (cid,))
     cta_audit(interaction.guild_id, interaction.user.id, "composition_import", details=f"{name} <- {web_id}" + (" (content)" if content else ""))
     restricted = sum(1 for d in defs if d["role_ids"])
-    text = (f"✅ Composición {'de content ' if content else ''}**{name}** importada de AlbionZvZ: **{len(defs)}** posiciones en **{len(parsed['parties'])}** parties "
+    text = (f"✅ Composición {'de content ' if content else ''}**{name}** importada de {compoweb.source_name(web_id)}: **{len(defs)}** posiciones en **{len(parsed['parties'])}** parties "
             f"({n_builds} builds distintas, {restricted} posiciones con rol de Discord asignado).\nVerla: `/compo ver nombre:{name}` · Refrescarla desde la web: `/compo actualizar`.")
     extra = cta_web_notes_text(notes, failed)
     await interaction.followup.send((text + ("\n\n" + extra if extra else ""))[:1990], ephemeral=True)
@@ -7672,7 +7672,7 @@ async def cta_comp_parsed(comp: dict):
     if link:
         parsed = await asyncio.to_thread(compoweb.load_parsed, DB_PATH, comp["id"])
         if parsed is None:
-            parsed = await asyncio.to_thread(compoweb.fetch_comp, link["web_id"])
+            parsed = await asyncio.to_thread(compoweb.fetch_comp, link["web_id"], DB_PATH)
             await asyncio.to_thread(compoweb.save_parsed, DB_PATH, comp["id"], parsed)
     return await asyncio.to_thread(compoweb.with_slot_builds, DB_PATH, comp["id"], parsed)      # con las builds puestas a mano en cada posición
 

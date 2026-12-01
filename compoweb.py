@@ -1,4 +1,4 @@
-"""Importar composiciones de AlbionZvZ (con permiso del dueño del sitio): /compo importar y /compo actualizar.
+"""Importar composiciones de AlbionZvZ (con permiso del dueño del sitio) o de la web de Smogg: /compo importar y /compo actualizar.
 
 Consulta mínima y solo cuando alguien ejecuta el comando: 1 pedido a la página de la compo + 1 por cada build distinta (con caché).
 Cada posición toma el rol de Discord según el arma de la build (reglas de /compo reglas)."""
@@ -23,6 +23,11 @@ PLAY_TO_LABEL = {"dtank": "tank", "tank": "tank", "healer": "healer", "support":
 LABEL_EMOJI = {"tank": "🛡️", "healer": "💚", "supp": "✨", "dps": "⚔️", "clump maker": "🌀", "pierce": "🗡️", "galatinas": "⚔️", "shaper": "🔮", "bloodletter": "🩸", "battle mount": "🐴", "bomb": "💣"}
 ROLE_NAME_MAX = 40
 FILL_BATTLEMOUNT_ID = "8d5f2182-aa41-451a-8565-b021beff69e5"        # la plaza «Fill — Battlemount» de la web no es una build
+# Web de Smogg: la composición se comparte con un link «…?compo=TOKEN»; el bot lee los datos ya armados (posiciones, opciones y builds)
+# con la función pública bd_shared_comp de Supabase. Solo hace falta la URL del proyecto y la clave pública (publishable/anon), nunca la secreta.
+SMOGG_LINK_RE = re.compile(r"[?&#]compo=([A-Za-z0-9]{20,64})")
+SMOGG_PREFIX = "smogg:"                    # web_id de una compo de Smogg = "smogg:TOKEN"
+SMOGG_BUILD_PREFIX = "smogg-"              # id de una build de Smogg en la caché del bot (incluye la versión: smogg-ID-vN)
 ICON_RE = re.compile(r'"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})":\{"src":"/item-icons/([A-Z0-9_]+?)__t\d(?:_e\d)?\.png"')
 
 SCHEMA = """
@@ -61,8 +66,28 @@ def disabled() -> bool:
 
 
 def comp_id_from(text: str) -> Optional[str]:
+    s = SMOGG_LINK_RE.search(text or "")
+    if s:
+        return SMOGG_PREFIX + s.group(1)
     m = ID_RE.search(text or "")
     return m.group(0).lower() if m else None
+
+
+def is_smogg(web_id: Optional[str]) -> bool:
+    return str(web_id or "").startswith(SMOGG_PREFIX)
+
+
+def smogg_site() -> str:
+    return (os.getenv("SMOGG_WEB_URL") or "https://smogg-web-stock.raulekisde.workers.dev").rstrip("/")
+
+
+def web_url(web_id: str) -> str:
+    """Link para ver la compo en su sitio."""
+    return f"{smogg_site()}/?compo={web_id[len(SMOGG_PREFIX):]}" if is_smogg(web_id) else f"{SITE}/comps/{web_id}"
+
+
+def source_name(web_id: Optional[str]) -> str:
+    return "la web de Smogg" if is_smogg(web_id) else "AlbionZvZ"
 
 
 def _get(url: str, timeout: int = 20) -> str:
@@ -149,8 +174,64 @@ def _parse_payload(payload: dict) -> dict:
             "builds": {bid: {"name": (b or {}).get("name") or "Build", "playstyle": ((b or {}).get("playstyle") or "").lower()} for bid, b in builds.items()}}
 
 
-def fetch_comp(web_id: str) -> dict:
+def fetch_comp(web_id: str, db_path: Optional[str] = None) -> dict:
+    if is_smogg(web_id):
+        return fetch_smogg_comp(web_id[len(SMOGG_PREFIX):], db_path)
     return parse_comp_html(_get(f"{SITE}/comps/{web_id}"))
+
+
+# ---------------------------------------------------------------- web de Smogg
+def _smogg_post(fn: str, body: dict, timeout: int = 20):
+    url = (os.getenv("SMOGG_SUPABASE_URL") or "").strip().rstrip("/")
+    key = (os.getenv("SMOGG_SUPABASE_KEY") or "").strip()
+    if not url or not key:
+        raise WebError("Falta configurar SMOGG_SUPABASE_URL y SMOGG_SUPABASE_KEY (la clave pública de la web de Smogg) en el bot.")
+    headers = {"apikey": key, "Content-Type": "application/json", "User-Agent": UA}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = "Bearer " + key                    # claves «anon» viejas (JWT)
+    req = urllib.request.Request(f"{url}/rest/v1/rpc/{fn}", data=json.dumps(body).encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace") or "null")
+    except Exception as exc:
+        raise WebError(f"No pude consultar la web de Smogg ({exc.__class__.__name__}: {exc})")
+
+
+def parse_smogg(data: dict) -> Tuple[dict, Dict[str, dict]]:
+    """Datos compartidos por la web de Smogg -> (parsed con el mismo formato que AlbionZvZ, {id de build: build para la caché})."""
+    if not isinstance(data, dict) or not data.get("parties"):
+        raise WebError("La composición de Smogg no tiene grupos.")
+    builds_in = data.get("builds") or {}
+    parties = []
+    for i, p in enumerate(data["parties"], start=1):
+        slots = [[b for b in (slot or []) if b in builds_in][:3] for slot in (p.get("slots") or [])]
+        parties.append({"title": p.get("title") or f"Party {i}", "slots": slots, "labels": list(p.get("labels") or [])})
+    parsed = {"title": data.get("title") or "", "parties": parties, "source": "smogg",
+              "weapons": {bid: b["weapon"] for bid, b in builds_in.items() if b.get("weapon")},
+              "weapon_alts": {bid: b["weapon_alts"] for bid, b in builds_in.items() if b.get("weapon_alts")},
+              "builds": {bid: {"name": b.get("name") or "Build", "playstyle": (b.get("playstyle") or "").lower()} for bid, b in builds_in.items()}}
+    return parsed, {bid: b.get("data") or {} for bid, b in builds_in.items()}
+
+
+def save_builds(db_path: str, builds: Dict[str, dict]) -> None:
+    conn = connect(db_path)
+    try:
+        now = time.time()
+        conn.executemany("INSERT INTO compoweb_builds(build_id,json,fetched_ts) VALUES (?,?,?) ON CONFLICT(build_id) DO UPDATE SET json=excluded.json, fetched_ts=excluded.fetched_ts",
+                         [(bid, json.dumps(d), now) for bid, d in builds.items()])
+    finally:
+        conn.close()
+
+
+def fetch_smogg_comp(token: str, db_path: Optional[str] = None) -> dict:
+    """1 consulta a la web de Smogg. Las builds vienen completas y quedan en la caché del bot (para «ver build» sin volver a consultar)."""
+    data = _smogg_post("bd_shared_comp", {"p_token": token})
+    if not data:
+        raise WebError("Ese link de Smogg no existe o se dejó de compartir.")
+    parsed, builds = parse_smogg(data)
+    if db_path and builds:
+        save_builds(db_path, builds)
+    return parsed
 
 
 # ---------------------------------------------------------------- builds (con caché)
@@ -166,6 +247,13 @@ def cached_build(db_path: str, build_id: str, max_age: float = CACHE_SECONDS) ->
 
 
 def fetch_build(db_path: str, build_id: str, force: bool = False) -> dict:
+    if str(build_id).startswith(SMOGG_PREFIX):
+        raise WebError("Ese link es de una composición de Smogg; acá va el link de una build de AlbionZvZ.")
+    if str(build_id).startswith(SMOGG_BUILD_PREFIX):                    # las builds de Smogg llegan con la compo: no hay API por build
+        c = cached_build(db_path, build_id, max_age=float("inf"))
+        if c is None:
+            raise WebError("No tengo guardada esa build de Smogg: usá /compo actualizar.")
+        return c
     if not force:
         c = cached_build(db_path, build_id)
         if c is not None:
@@ -266,7 +354,8 @@ def build_slot_defs(parsed: dict, builds: Dict[str, dict], role_for, discord_rol
                 if rid and rid not in role_ids:
                     role_ids.append(rid)
                 label_seen = label_seen or label
-            name = (" / ".join(dict.fromkeys(names)) or "Libre")[:ROLE_NAME_MAX]
+            labels = party.get("labels") or []                       # web de Smogg: nombre del puesto si no lleva build (rol flexible)
+            name = (" / ".join(dict.fromkeys(names)) or (labels[pos - 1] if pos <= len(labels) else "") or "Libre")[:ROLE_NAME_MAX]
             icon = next((i for i in ((role_icon_for(r) if role_icon_for else "") for r in role_ids) if i), "")
             defs.append({"party_no": pn, "position_no": pos, "role_name": name, "emoji": icon or LABEL_EMOJI.get(label_seen, ""),
                          "role_ids": role_ids, "access_mode": "roles" if role_ids else "any"})
