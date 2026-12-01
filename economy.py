@@ -899,7 +899,7 @@ class EconomyCog(commands.Cog):
         """`/top orbspins`: cuántas tiradas de Wujupón se dieron por /core, /vortex y /arania."""
         import cores_db as odb
         data = await self._db(odb.spins_by_kind)
-        emoji = {"core": "🔮", "vortex": "🌀", "arania": "🕷️"}
+        emoji = {"core": "🔮", "vortex": "🌀", "arania": "🕷️", "dragones": "🐉"}
         lines = [f"{emoji.get(k, '•')} **/{k}** — **{t}** tirada(s) · {n} reporte(s)" for k, (n, t) in data.items()]
         total = sum(t for _n, t in data.values())
         await self._send_paged_top(interaction, "🎰 Wujupón dado por comando", lines, "Todavía no se dio nada.",

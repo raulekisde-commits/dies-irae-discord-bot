@@ -2063,7 +2063,7 @@ class RecruitView(discord.ui.View):
         return member
 
     async def accept_player(self, interaction: discord.Interaction, role_id: int, role_name: str, extra_role_ids=(), main_role_id: Optional[int] = None,
-                            nick_override: Optional[str] = None, guild_name: Optional[str] = None):
+                            nick_override: Optional[str] = None, guild_name: Optional[str] = None, bomb_id: Optional[int] = None):
         member = await self._get_applicant(interaction)
         if member is None:
             return await respond_ephemeral(interaction, "❌ No encontré al postulante (se fue del servidor o su ID no es válido).")
@@ -2126,6 +2126,14 @@ class RecruitView(discord.ui.View):
             except Exception:
                 traceback.print_exc()
             main_fields = [("⚔ Rol main confirmado", _mrdb_recruit.role_name(main_role_id), True)]
+        if bomb_id:
+            bomb_text = await recruit_add_to_bomb(interaction, member, bomb_id)
+            main_fields.append(("💣 Bomb", bomb_text, True))
+            try:
+                await interaction.followup.send(f"💣 {member.mention} cargado a la bomb: {bomb_text}", ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                pass
         if nick_override and nick_override != original_nick:
             main_fields.append(("✏️ Nick corregido", f"{discord.utils.escape_markdown(original_nick or '—')} → "
                                                      f"**{discord.utils.escape_markdown(nick_override)}**", True))
@@ -2350,6 +2358,7 @@ import mainrole_db as _mrdb_recruit
 
 
 import ctautil as _cu_recruit
+import bombs_db as _bdb_recruit
 RECRUIT_CTA_ROLES = {rid: name for rid, name in _cu_recruit.PLAYED_ROLES.items() if name != "Bomb"}
 OBSERVACION_ROLE_ID = int(os.getenv("OBSERVACION_ROLE_ID", "1559680220800360519"))
 
@@ -2378,6 +2387,7 @@ class RecruitRolesView(discord.ui.View):
             self.guild_select.callback = self.picked_guild
             self.add_item(self.guild_select)
         self.raw_main = ""
+        self.bombs, self.bomb_id, self.bomb_select = [], None, None   # main = Bomb: a qué bomb se lo carga
         self.original_nick = recruit_nick_from_message(getattr(origin, "message", None))
         self.nick = self.original_nick
         ok = discord.ui.Button(label="Confirmar y aceptar", emoji="✅", style=discord.ButtonStyle.success)
@@ -2393,6 +2403,12 @@ class RecruitRolesView(discord.ui.View):
                 "👁️ El rol **Observación** se le da siempre.")
         if ALBION_EXTRA_GUILDS:
             text += f"\n🏰 **Guild:** **{self.guild_name}**" + ("" if self.guild_name == ALBION_GUILD_NAME else f" (recibe el rol **{self.guild_name}**)")
+        if self.is_bomb():
+            if not self.bombs:
+                text += "\n💣 **Bomb:** no hay bombs creadas (`/bomb crear`): se le da solo el rol Bomb."
+            else:
+                b = next((x for x in self.bombs if x["id"] == self.bomb_id), None)
+                text += "\n💣 **Bomb:** " + (f"**{discord.utils.escape_markdown(b['name'])}**" if b else "elegí a qué bomb entra (obligatorio)")
         if self.nick:
             changed = " *(corregido)*" if self.nick != self.original_nick else ""
             text += (f"\n🎮 **Nick en Albion:** `{self.nick}`{changed} — ¿está bien escrito? "
@@ -2408,11 +2424,42 @@ class RecruitRolesView(discord.ui.View):
             return False
         return True
 
+    def is_bomb(self) -> bool:
+        return self.main_id is not None and _mrdb_recruit.role_name(self.main_id) == "Bomb"
+
+    async def sync_bomb(self) -> None:
+        """Main = Bomb: muestra el selector de bombs (creadas con /bomb crear). Otro main: lo saca."""
+        if not self.is_bomb():
+            if self.bomb_select is not None:
+                self.remove_item(self.bomb_select)
+            self.bomb_select, self.bomb_id = None, None
+            return
+        if self.bomb_select is not None:
+            return
+        try:
+            self.bombs = (await asyncio.to_thread(_bdb_recruit.list_bombs, DB_PATH, self.origin.guild.id))[:25]
+        except Exception:
+            traceback.print_exc()
+            self.bombs = []
+        if not self.bombs:
+            return
+        opts = [discord.SelectOption(label=b["name"][:100], value=str(b["id"]), emoji="💣") for b in self.bombs]
+        self.bomb_select = discord.ui.Select(placeholder="💣 ¿De qué bomb es? (obligatorio)", min_values=1, max_values=1, options=opts)
+        self.bomb_select.callback = self.picked_bomb
+        self.add_item(self.bomb_select)
+
+    async def picked_bomb(self, interaction: discord.Interaction):
+        self.bomb_id = int(self.bomb_select.values[0])
+        for o in self.bomb_select.options:
+            o.default = o.value == self.bomb_select.values[0]
+        await interaction.response.edit_message(content=self.render(), view=self)
+
     async def picked_main(self, interaction: discord.Interaction):
         self.main_id = int(self.main_select.values[0])
         for o in self.main_select.options:
             o.default = o.value == self.main_select.values[0]
-        await interaction.response.edit_message(view=self)
+        await self.sync_bomb()
+        await interaction.response.edit_message(content=self.render(), view=self)
 
     async def picked_guild(self, interaction: discord.Interaction):
         self.guild_name = self.guild_select.values[0]
@@ -2429,7 +2476,9 @@ class RecruitRolesView(discord.ui.View):
     async def confirm(self, interaction: discord.Interaction):
         if self.main_id is None:
             return await interaction.response.send_message("⚔ Elegí primero el **rol main** del postulante.", ephemeral=True)
-        ids = [self.main_id] + [i for i in self.chosen if i != self.main_id]     # el main va primero y siempre se da
+        if self.is_bomb() and self.bomb_select is not None and self.bomb_id is None:
+            return await interaction.response.send_message("💣 Elegí de qué **bomb** es.", ephemeral=True)
+        ids =[self.main_id] + [i for i in self.chosen if i != self.main_id]     # el main va primero y siempre se da
         names = [RECRUIT_CTA_ROLES.get(i) or _mrdb_recruit.role_name(i) for i in ids]
         extra = ids[1:]
         extra.append(OBSERVACION_ROLE_ID)             # todo recluta entra con Observación
@@ -2445,7 +2494,29 @@ class RecruitRolesView(discord.ui.View):
             await recruit_set_ticket_nick(getattr(self.origin, "message", None), self.nick)
         # accept_player responde con followups sobre la interacción del botón original
         await self.ticket_view.accept_player(self.origin, primary, label, extra, main_role_id=self.main_id, nick_override=nick_override,
-                                             guild_name=self.guild_name)
+                                             guild_name=self.guild_name, bomb_id=self.bomb_id if self.is_bomb() else None)
+
+
+async def recruit_add_to_bomb(interaction: discord.Interaction, member: discord.Member, bomb_id: int) -> str:
+    """Carga al recluta en la bomb elegida (como /bomb agregar): le da el rol de la bomb y lo anota. Devuelve el texto para el log."""
+    try:
+        b = next((x for x in await asyncio.to_thread(_bdb_recruit.list_bombs, DB_PATH, interaction.guild.id) if x["id"] == bomb_id), None)
+        if b is None:
+            return "⚠️ La bomb elegida ya no existe: no se cargó."
+        role = interaction.guild.get_role(b["role_id"])
+        warn = ""
+        if role is None:
+            warn = " · ⚠️ el rol de la bomb ya no existe"
+        elif role not in member.roles:
+            try:
+                await member.add_roles(role, reason=f"Reclutamiento: bomb {b['name']} por {interaction.user} ({interaction.user.id})")
+            except discord.HTTPException:
+                warn = " · ⚠️ no pude darle el rol (revisá que mi rol esté por encima)"
+        await asyncio.to_thread(_bdb_recruit.add_member, DB_PATH, bomb_id, member.id, interaction.user.id)
+        return f"**{discord.utils.escape_markdown(b['name'])}**" + (f" · {role.mention}" if role else "") + warn
+    except Exception:
+        traceback.print_exc()
+        return "⚠️ No se pudo cargar a la bomb (usá `/bomb agregar`)."
 
 
 async def recruit_set_ticket_nick(message, nick: str) -> None:
@@ -2500,6 +2571,7 @@ class RecruitTicketView(discord.ui.View):
                     main = f.value
         view = RecruitRolesView(self, interaction, _mrdb_recruit.parse_main(main))
         view.raw_main = main
+        await view.sync_bomb()
         await interaction.response.send_message(view.render(), view=view, ephemeral=True)
 
     @discord.ui.button(label="❌ Rechazar", style=discord.ButtonStyle.secondary, custom_id="recruit2_reject")
