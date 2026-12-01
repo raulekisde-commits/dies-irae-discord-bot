@@ -340,3 +340,43 @@ class TestSmogg(unittest.TestCase):
     def test_link_invalido(self):
         with self.assertRaises(cw.WebError):
             cw.fetch_comp("smogg:" + "Z" * 24, self.db)
+
+
+class TestSmoggConfig(unittest.TestCase):
+    """Sin variables: la conexión sale del config.js público de la web."""
+    def setUp(self):
+        cw._smogg_cfg_cache.clear()
+        self.env = {k: os.environ.pop(k) for k in ("SMOGG_SUPABASE_URL", "SMOGG_SUPABASE_KEY") if k in os.environ}
+        self._urlopen = cw.urllib.request.urlopen
+
+    def tearDown(self):
+        cw.urllib.request.urlopen = self._urlopen
+        os.environ.update(self.env)
+        cw._smogg_cfg_cache.clear()
+
+    def _serve(self, js):
+        class R:
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s): return js.encode()
+        cw.urllib.request.urlopen = lambda req, timeout=0: R()
+
+    def test_lee_config_de_la_web(self):
+        self._serve('// x\nwindow.SMOGG_CONFIG = {\n "supabaseUrl": "https://abcd.supabase.co",\n "supabaseKey": "sb_publishable_xyz"\n};\n')
+        self.assertEqual(cw.smogg_config(), ("https://abcd.supabase.co", "sb_publishable_xyz"))
+
+    def test_rechaza_clave_secreta_y_config_vacia(self):
+        self._serve('window.SMOGG_CONFIG = {"supabaseUrl": "https://abcd.supabase.co", "supabaseKey": "sb_secret_no"};')
+        with self.assertRaises(cw.WebError):
+            cw.smogg_config()
+        cw._smogg_cfg_cache.clear()
+        self._serve('window.SMOGG_CONFIG = window.SMOGG_CONFIG || null;')
+        with self.assertRaises(cw.WebError):
+            cw.smogg_config()
+
+    def test_variables_tienen_prioridad(self):
+        os.environ["SMOGG_SUPABASE_URL"], os.environ["SMOGG_SUPABASE_KEY"] = "https://efgh.supabase.co", "sb_publishable_env"
+        try:
+            self.assertEqual(cw.smogg_config(), ("https://efgh.supabase.co", "sb_publishable_env"))
+        finally:
+            os.environ.pop("SMOGG_SUPABASE_URL"); os.environ.pop("SMOGG_SUPABASE_KEY")

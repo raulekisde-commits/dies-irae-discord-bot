@@ -181,11 +181,37 @@ def fetch_comp(web_id: str, db_path: Optional[str] = None) -> dict:
 
 
 # ---------------------------------------------------------------- web de Smogg
-def _smogg_post(fn: str, body: dict, timeout: int = 20):
+_smogg_cfg_cache: dict = {}
+
+
+def smogg_config(timeout: int = 15) -> Tuple[str, str]:
+    """(URL de Supabase, clave pública) de la web de Smogg. Sin configurar nada: se leen del config.js que la web ya publica
+    (son los mismos datos públicos que usa cualquier navegador). SMOGG_SUPABASE_URL / SMOGG_SUPABASE_KEY, si están, tienen prioridad."""
     url = (os.getenv("SMOGG_SUPABASE_URL") or "").strip().rstrip("/")
     key = (os.getenv("SMOGG_SUPABASE_KEY") or "").strip()
-    if not url or not key:
-        raise WebError("Falta configurar SMOGG_SUPABASE_URL y SMOGG_SUPABASE_KEY (la clave pública de la web de Smogg) en el bot.")
+    if not (url and key):
+        c = _smogg_cfg_cache.get("cfg")
+        if not c or time.time() - c[2] > 3600:
+            req = urllib.request.Request(smogg_site() + "/config.js", headers={"User-Agent": UA})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    js = r.read().decode("utf-8", "replace")
+                m = re.search(r"SMOGG_CONFIG\s*=\s*(\{.*?\})\s*;", js, re.S)
+                cfg = json.loads(m.group(1)) if m else {}
+            except Exception as exc:
+                raise WebError(f"No pude leer la configuración de la web de Smogg ({exc.__class__.__name__}).")
+            c = (str(cfg.get("supabaseUrl") or "").rstrip("/"), str(cfg.get("supabaseKey") or ""), time.time())
+            _smogg_cfg_cache["cfg"] = c
+        url, key = url or c[0], key or c[1]
+    if not re.match(r"^https://[a-z0-9-]+\.supabase\.co$", url or "", re.I) or not key:
+        raise WebError("La web de Smogg no tiene configurada la conexión (o SMOGG_SUPABASE_URL / SMOGG_SUPABASE_KEY están mal).")
+    if key.startswith("sb_secret_"):
+        raise WebError("SMOGG_SUPABASE_KEY tiene una clave secreta: usá la pública (publishable).")
+    return url, key
+
+
+def _smogg_post(fn: str, body: dict, timeout: int = 20):
+    url, key = smogg_config()
     headers = {"apikey": key, "Content-Type": "application/json", "User-Agent": UA}
     if not key.startswith("sb_"):
         headers["Authorization"] = "Bearer " + key                    # claves «anon» viejas (JWT)
