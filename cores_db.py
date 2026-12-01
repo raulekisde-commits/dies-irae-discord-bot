@@ -8,7 +8,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from dbutil import connect, utcnow_iso, write_tx
 
 KINDS = ("core", "vortex")                         # con rareza (y en /stats)
-FIXED_SPINS = {"arania": 1}                        # sin rareza: siempre las mismas tiradas (la rareza guardada no se usa)
+FIXED_SPINS = {"arania": 1, "dragones": 2}                      # sin rareza: siempre las mismas tiradas (la rareza guardada no se usa)
 ALL_KINDS = KINDS + tuple(FIXED_SPINS)
 RARITIES = ("verde", "azul", "morado", "dorado")
 RARITY_LABEL = {"verde": "Verde", "azul": "Azul", "morado": "Morado", "dorado": "Dorado"}
@@ -22,13 +22,13 @@ def spins_for(kind: str, rarity: str) -> int:
     if kind in FIXED_SPINS:
         return FIXED_SPINS[kind]
     return KIND_RARITY_SPINS.get(kind, RARITY_SPINS)[rarity]
-KIND_LABEL = {"core": "Core", "vortex": "Vortex", "arania": "Araña"}
+KIND_LABEL = {"core": "Core", "vortex": "Vortex", "arania": "Araña", "dragones": "Dragón"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orb_reports (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id    INTEGER NOT NULL,
-    kind        TEXT NOT NULL,                 -- core | vortex | arania
+    kind        TEXT NOT NULL,                 -- core | vortex | arania | dragones
     user_id     INTEGER NOT NULL,              -- quien lo reportó
     rarity      TEXT NOT NULL,                 -- verde | azul | morado | dorado
     share       INTEGER NOT NULL DEFAULT 0,    -- quiere repartirlo

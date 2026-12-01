@@ -6,6 +6,7 @@
   directamente entre quien lo reportó y los compañeros que puso: a cada uno le toca la parte entera y el sobrante se sortea.
   Si hay más personas que tiradas, se sortean todas.
 - /arania: solo foto y compañeros opcionales; siempre 1 tirada (si son más de 1 persona, se sortea).
+- /dragones: solo foto; siempre 2 tiradas para el caller de la party (quien lo reporta). No se reparte.
 - Todos los avisos van al canal general etiquetando a las personas.
 - /stats cuenta, por rareza, cuántos orbes le dieron tiradas a cada persona."""
 import asyncio
@@ -39,6 +40,7 @@ RARITY_COLOR = {"verde": discord.Color.green(), "azul": discord.Color.blue(), "m
 MAX_REASON = 300
 MAX_MATES = 24                                     # con quien lo reportó, 25 (lo mismo que deja elegir el botón Repartir)
 MENTION_RE = re.compile(r"<@!?(\d+)>")
+FIXED_EMOJI = {"arania": "🕷️", "dragones": "🐉"}
 ARANIA_TAUNT = "Y vos fracasado que estas mirando esto porque no te pones a pushear?"   # al final del aviso de aprobación de /arania
 
 SHARE_CHOICES = [app_commands.Choice(name="Sí", value="si"), app_commands.Choice(name="No", value="no")]
@@ -71,7 +73,7 @@ def build_embed(report: dict, image_url: Optional[str] = None, awards: Optional[
                 actor_id: Optional[int] = None) -> discord.Embed:
     st = report["status"]
     fixed = report["kind"] in odb.FIXED_SPINS
-    emb = discord.Embed(title=f"{'🕷️' if fixed else odb.RARITY_EMOJI[report['rarity']]} {orb_name(report)} · #{report['id']}",
+    emb = discord.Embed(title=f"{FIXED_EMOJI.get(report['kind'], '🕷️') if fixed else odb.RARITY_EMOJI[report['rarity']]} {orb_name(report)} · #{report['id']}",
                         color=STATUS_COLOR.get(st) or (discord.Color.dark_grey() if fixed else RARITY_COLOR[report["rarity"]]))
     emb.add_field(name="Reportado por", value=f"<@{report['user_id']}>", inline=True)
     if not fixed:
@@ -182,7 +184,7 @@ class OrbPanelView(discord.ui.View):
         if report is None:
             return
         if report["kind"] in odb.FIXED_SPINS:
-            return await _say(interaction, f"ℹ️ La **{orb_name(report)}** no tiene rareza: siempre da "
+            return await _say(interaction, f"ℹ️ {'La' if _fem(report) else 'El'} **{orb_name(report)}** no tiene rareza: siempre da "
                                            f"{odb.spins_for(report['kind'], report['rarity'])} tiradas.")
         await _say(interaction, f"✏️ Elegí la rareza correcta del **{orb_name(report)}** #{report['id']}.",
                    view=EditView(self.cog, interaction.message, report["rarity"]))
@@ -397,6 +399,12 @@ class CoresCog(commands.Cog):
     async def arania_cmd(self, interaction: discord.Interaction, foto: discord.Attachment, companeros: Optional[str] = None):
         repartir = "si" if companeros and companeros.strip() else "no"
         await self.submit(interaction, "arania", repartir, odb.RARITIES[0], foto, companeros)
+
+    @app_commands.command(name="dragones", description="(Caller) Reportar un dragón con foto: 2 tiradas de Wujupón para el caller (no se reparte)")
+    @app_commands.describe(foto="Foto del dragón")
+    @app_commands.guild_only()
+    async def dragones_cmd(self, interaction: discord.Interaction, foto: discord.Attachment):
+        await self.submit(interaction, "dragones", "no", odb.RARITIES[0], foto)    # sin compañeros: todo para quien lo reporta (el caller)
 
     # ---------- panel ----------
     async def pending_or_say(self, interaction: discord.Interaction, message) -> Optional[dict]:
