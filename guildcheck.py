@@ -405,7 +405,10 @@ class GuildCheckCog(commands.Cog):
             n_w, w = await self.run(gdb.cta_attendance, guild.id, ws, we, chars, user_id=persona.id)
             n_p, p = await self.run(gdb.cta_attendance, guild.id, ps, pe, chars, user_id=persona.id)
             n_t, t = await self.run(gdb.cta_attendance, guild.id, None, None, chars, user_id=persona.id)
-            return await _say(interaction, f"🛡️ **Asistencias a CTA de {persona.mention}**\n"
+            since, _char = (await self.run(gdb.registered_at_by_user)).get(persona.id, (None, None))
+            ingreso = (f"• Registrado en el bot: <t:{_ts(since)}:D> (<t:{_ts(since)}:R>)\n" if since
+                       else "• Registrado en el bot: sin registro\n")
+            return await _say(interaction, f"🛡️ **Asistencias a CTA de {persona.mention}**\n{ingreso}"
                                            f"• Esta semana: **{w.get(persona.id, 0)}/{gdb.CTA_WEEKLY_MIN}** ({n_w} CTA hechas)\n"
                                            f"• Semana anterior: **{p.get(persona.id, 0)}** de {n_p}\n"
                                            f"• Total: **{t.get(persona.id, 0)}**\n{rule}")
