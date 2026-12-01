@@ -349,7 +349,8 @@ def _render(data: dict, title: str = "") -> bytes:
         x += w + 14
     if draft.get("description"):
         d.text((x, 82), draft["description"][:100], font=font(16), fill=MUTED)
-    d.text((W - M, 30), "AlbionZvZ", font=font(17, True), fill=DIM, anchor="ra")
+    smogg = b.get("source") == "smogg"                    # build compartida desde la web de Smogg (trae el encantamiento real)
+    d.text((W - M, 30), "Smogg" if smogg else "AlbionZvZ", font=font(17, True), fill=DIM, anchor="ra")
     upd = (b.get("updatedAt") or "")[:10]
     if upd:
         d.text((W - M, 56), f"actualizada {upd}", font=font(14), fill=DIM, anchor="ra")
@@ -414,7 +415,7 @@ def _render(data: dict, title: str = "") -> bytes:
     end = max(top + lh, top + dh) + 14
     rv = b.get("regearValueSilver")
     d.text((M, end), f"Valor de regear: {rv:,}".replace(",", ".") if rv else "Valor de regear: no disponible", font=font(15), fill=MUTED)
-    d.text((M, end + 26), "Datos de AlbionZvZ · el sitio no informa el encantamiento de armas y armaduras", font=font(12), fill=DIM)
+    d.text((M, end + 26), "Datos de la web de Smogg" if smogg else "Datos de AlbionZvZ · el sitio no informa el encantamiento de armas y armaduras", font=font(12), fill=DIM)
     buf = io.BytesIO()
     img.crop((0, 0, W, end + 58)).convert("RGB").save(buf, "PNG", optimize=True)
     return buf.getvalue()

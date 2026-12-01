@@ -291,3 +291,92 @@ class SlotBuild(unittest.TestCase):
         self.assertEqual(len(out["parties"]), 2)
         self.assertEqual(out["parties"][1]["slots"], [[], [], ["b1"]])
         self.assertEqual(cw.build_list(out)[0]["positions"], ["P2-3"])
+
+
+# ---------------------------------------------------------------- web de Smogg (link «Compartir con el bot»)
+SMOGG_SHARE = json.loads('{"v": 1, "source": "smogg", "id": "cmx5888j5do9t0v", "title": "Prueba bot", "description": "", "updatedAt": "2026-12-01T21:46:19.318Z", "parties": [{"title": "Party 1", "slots": [["smogg-mb1r6votctzr4cf-v1"], ["smogg-mb1sxzoty1wvgmvv-v1", "smogg-mbew18rk1a1inr4-v1", "smogg-mbhwikmpai6clb-v1"], []], "labels": ["Healer", "DPS", "Main Tank"], "notes": ["atrás", "", ""]}], "builds": {"smogg-mb1r6votctzr4cf-v1": {"name": "Hallowfall / Royal", "playstyle": "healer", "weapon": "MAIN_HOLYSTAFF_AVALON", "weapon_alts": [], "data": {"build": {"name": "Hallowfall / Royal", "updatedAt": "2026-11-26T06:04:35.171Z", "version": 1, "draft": {"name": "Hallowfall / Royal", "playstyle": "healer", "description": "", "mainHand": {"itemId": "MAIN_HOLYSTAFF_AVALON", "itemName": "Hallowfall", "tier": "T8", "abilities": [{"slot": "Q", "abilityId": "HOLYFLASH", "abilityName": "Luz sagrada"}, {"slot": "W", "abilityId": "HEALINGBEAM", "abilityName": "Rayo sagrado"}, {"slot": "E", "abilityId": "DIVINE_JUMP", "abilityName": "Intervención divina"}, {"slot": "passive", "abilityId": "PASSIVE_HOLY_ASCENDED", "abilityName": "Ascensión"}]}, "chest": {"itemId": "ARMOR_PLATE_ROYAL", "itemName": "Royal Armor", "tier": "T8", "enchantment": 1, "abilities": [{"slot": "R", "abilityId": "MANADRAIN", "abilityName": "Fuente de energía"}, {"slot": "passive", "abilityId": "PASSIVE_ARMOR_INCREASED_CCR", "abilityName": "Tenacidad"}, {"slot": "passive", "abilityId": "PASSIVE_PLATEARMOR_HEALTH_REDUCTION", "abilityName": "Aplastamiento del espíritu"}]}}}}}, "smogg-mb1sxzoty1wvgmvv-v1": {"name": "Ursine", "playstyle": "dps", "weapon": "2H_KNUCKLES_KEEPER", "weapon_alts": [], "data": {"build": {"name": "Ursine", "updatedAt": "2026-11-26T06:04:35.171Z", "version": 1, "draft": {"name": "Ursine", "playstyle": "dps", "description": "", "mainHand": {"itemId": "2H_KNUCKLES_KEEPER", "itemName": "Ursine Maulers", "tier": "T8", "enchantment": 1, "abilities": [{"slot": "Q", "abilityId": "DASHKICK", "abilityName": "Salto de dragón"}, {"slot": "W", "abilityId": "TRIPLE_KICK", "abilityName": "Triple patada"}, {"slot": "E", "abilityId": "PUMMELING_STRIKES", "abilityName": "Cien puñetazos"}, {"slot": "passive", "abilityId": "PASSIVE_KNUCKLE_COMBOBREAKER", "abilityName": "Difícil de atrapar"}]}, "chest": {"itemId": "ARMOR_LEATHER_DRAGON", "itemName": "Dragonslayer Jacket", "tier": "T8", "abilities": [{"slot": "R", "abilityId": "IMMUNEAREA", "abilityName": "Alas de Fuego"}, {"slot": "passive", "abilityId": "PASSIVE_ARMOR_BALANCE", "abilityName": "Mente equilibrada"}]}}}}}, "smogg-mbew18rk1a1inr4-v1": {"name": "Longbow", "playstyle": "dps", "weapon": "2H_LONGBOW", "weapon_alts": [], "data": {"build": {"name": "Longbow", "updatedAt": "2026-11-26T06:04:35.171Z", "version": 1, "draft": {"name": "Longbow", "playstyle": "dps", "description": "", "mainHand": {"itemId": "2H_LONGBOW", "itemName": "Longbow", "tier": "T8", "enchantment": 1, "abilities": [{"slot": "Q", "abilityId": "MULTISHOT2", "abilityName": "Multidisparo"}, {"slot": "W", "abilityId": "BURNINGARROWS", "abilityName": "Flechas explosivas"}, {"slot": "E", "abilityId": "ARROWRAIN", "abilityName": "Lluvia de flechas"}, {"slot": "passive", "abilityId": "PASSIVE_ENERGYCHANCE_BOW", "abilityName": "Enérgico"}]}, "chest": {"itemId": "ARMOR_LEATHER_DRAGON", "itemName": "Dragonslayer Jacket", "tier": "T8", "abilities": [{"slot": "R", "abilityId": "IMMUNEAREA", "abilityName": "Alas de Fuego"}, {"slot": "passive", "abilityId": "PASSIVE_ARMOR_BALANCE", "abilityName": "Mente equilibrada"}]}}}}}, "smogg-mbhwikmpai6clb-v1": {"name": "Halberd", "playstyle": "dps", "weapon": "2H_HALBERD", "weapon_alts": [], "data": {"build": {"name": "Halberd", "updatedAt": "2026-11-26T06:04:35.171Z", "version": 1, "draft": {"name": "Halberd", "playstyle": "dps", "description": "", "mainHand": {"itemId": "2H_HALBERD", "itemName": "Halberd", "tier": "T8", "enchantment": 2, "abilities": [{"slot": "Q", "abilityId": "RENDINGCOMBO", "abilityName": "Furia desgarradora"}, {"slot": "W", "abilityId": "BLADE_AURA", "abilityName": "Cuchillas enfurecidas"}, {"slot": "E", "abilityId": "RENDINGSWING", "abilityName": "Desgarrar"}, {"slot": "passive", "abilityId": "PASSIVE_HEALTHCHANCE_AXE", "abilityName": "Drenar sangre"}]}, "chest": {"itemId": "ARMOR_PLATE_SET1", "itemName": "Soldier Armor", "tier": "T8", "abilities": [{"slot": "R", "abilityId": "ENRAGE", "abilityName": "Furia"}, {"slot": "passive", "abilityId": "PASSIVE_ARMOR_MR_AR", "abilityName": "Dureza"}, {"slot": "passive", "abilityId": "PASSIVE_PLATEARMOR_HEALTH_REDUCTION", "abilityName": "Aplastamiento del espíritu"}]}}}}}}}')
+
+
+class TestSmogg(unittest.TestCase):
+    TOKEN = "A1b2C3d4E5f6G7h8I9j0K1l2"
+
+    def setUp(self):
+        self.db = os.path.join(tempfile.mkdtemp(), "t.db")
+        cw.init_schema(self.db)
+        self._orig = cw._smogg_post
+        cw._smogg_post = lambda fn, body: SMOGG_SHARE if (fn, body.get("p_token")) == ("bd_shared_comp", self.TOKEN) else None
+
+    def tearDown(self):
+        cw._smogg_post = self._orig
+
+    def test_link(self):
+        wid = cw.comp_id_from("https://smogg-web-stock.raulekisde.workers.dev/?compo=" + self.TOKEN)
+        self.assertEqual(wid, "smogg:" + self.TOKEN)
+        self.assertTrue(cw.is_smogg(wid))
+        self.assertTrue(cw.web_url(wid).endswith("?compo=" + self.TOKEN))
+        self.assertEqual(cw.source_name(wid), "la web de Smogg")
+        self.assertEqual(cw.comp_id_from("https://www.albionzvz.com/comps/1e6358db-6385-4d12-bdb0-618617cd102d"), "1e6358db-6385-4d12-bdb0-618617cd102d")
+
+    def test_importar_con_opciones_y_rol_flexible(self):
+        parsed = cw.fetch_comp("smogg:" + self.TOKEN, self.db)
+        slots = parsed["parties"][0]["slots"]
+        self.assertEqual([len(s) for s in slots], [1, 3, 0])                       # principal + 2 opciones; rol flexible sin build
+        defs, notes = cw.build_slot_defs(parsed, {}, lambda w: "healer" if "HOLYSTAFF" in w else "dps", lambda l: None)
+        self.assertEqual(defs[2]["role_name"], "Main Tank")                         # el nombre del puesto flexible viene de la web
+        self.assertEqual(defs[1]["role_name"].count(" / "), 2)                      # las 3 opciones en el nombre de la posición
+        self.assertFalse(notes["sin_datos"])
+
+    def test_builds_quedan_guardadas_para_verlas(self):
+        parsed = cw.fetch_comp("smogg:" + self.TOKEN, self.db)
+        bid = parsed["parties"][0]["slots"][0][0]
+        data = cw.fetch_build_any_age(self.db, bid)                                # no consulta nada: viene de la caché
+        name, play, _ = cw.build_summary(data)
+        self.assertEqual(play, "healer")
+        lines = dict(cw.build_detail_lines(data))
+        self.assertIn("Q:", lines["⚔️ Arma"])
+        with self.assertRaises(cw.WebError):
+            cw.fetch_build(self.db, "smogg-noexiste-v1")
+
+    def test_link_invalido(self):
+        with self.assertRaises(cw.WebError):
+            cw.fetch_comp("smogg:" + "Z" * 24, self.db)
+
+
+class TestSmoggConfig(unittest.TestCase):
+    """Sin variables: la conexión sale del config.js público de la web."""
+    def setUp(self):
+        cw._smogg_cfg_cache.clear()
+        self.env = {k: os.environ.pop(k) for k in ("SMOGG_SUPABASE_URL", "SMOGG_SUPABASE_KEY") if k in os.environ}
+        self._urlopen = cw.urllib.request.urlopen
+
+    def tearDown(self):
+        cw.urllib.request.urlopen = self._urlopen
+        os.environ.update(self.env)
+        cw._smogg_cfg_cache.clear()
+
+    def _serve(self, js):
+        class R:
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s): return js.encode()
+        cw.urllib.request.urlopen = lambda req, timeout=0: R()
+
+    def test_lee_config_de_la_web(self):
+        self._serve('// x\nwindow.SMOGG_CONFIG = {\n "supabaseUrl": "https://abcd.supabase.co",\n "supabaseKey": "sb_publishable_xyz"\n};\n')
+        self.assertEqual(cw.smogg_config(), ("https://abcd.supabase.co", "sb_publishable_xyz"))
+
+    def test_rechaza_clave_secreta_y_config_vacia(self):
+        self._serve('window.SMOGG_CONFIG = {"supabaseUrl": "https://abcd.supabase.co", "supabaseKey": "sb_secret_no"};')
+        with self.assertRaises(cw.WebError):
+            cw.smogg_config()
+        cw._smogg_cfg_cache.clear()
+        self._serve('window.SMOGG_CONFIG = window.SMOGG_CONFIG || null;')
+        with self.assertRaises(cw.WebError):
+            cw.smogg_config()
+
+    def test_variables_tienen_prioridad(self):
+        os.environ["SMOGG_SUPABASE_URL"], os.environ["SMOGG_SUPABASE_KEY"] = "https://efgh.supabase.co", "sb_publishable_env"
+        try:
+            self.assertEqual(cw.smogg_config(), ("https://efgh.supabase.co", "sb_publishable_env"))
+        finally:
+            os.environ.pop("SMOGG_SUPABASE_URL"); os.environ.pop("SMOGG_SUPABASE_KEY")
