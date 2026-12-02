@@ -4730,9 +4730,48 @@ class CTASlotOptionChoiceView(discord.ui.View):
         return cb
 
 
+def cta_choice_options(parts: list, slot_builds: list, added: list) -> list:
+    """Partes del nombre «A / B» que son builds distintas de la posición: builds de la compo en esa posición
+    o agregadas con 🔀. Armas alternativas u otros textos («Hallowfall / Placa») no cuentan."""
+    real = {x.casefold() for x in slot_builds + added}
+    opts = [p for p in parts if p.casefold() in real]
+    if added and not slot_builds and parts and parts[0] not in opts:      # compo sin builds: el nombre base + lo agregado con 🔀
+        opts.insert(0, parts[0])
+    return list(dict.fromkeys(opts))
+
+
+async def cta_slot_choices(run: dict, slot: dict) -> list:
+    """Opciones para preguntar al anotarse (vacío si la posición no tiene 2 o más builds distintas)."""
+    parts = cta_name_parts(slot.get("role_name"))
+    if len(parts) < 2:
+        return []
+    row = db_fetchall("SELECT id FROM cta_slots WHERE composition_id=? AND party_no=? AND position_no=?",
+                      (run["composition_id"], int(slot["party_no"]), int(slot["position_no"])))
+    added = cta_slot_options(int(row[0]["id"])) if row else []
+    slot_builds = []
+    crow = db_fetchall("SELECT * FROM cta_compositions WHERE id=?", (run["composition_id"],))
+    if crow and compoweb is not None:
+        try:
+            parsed = await cta_comp_parsed(dict(crow[0]))
+        except Exception as exc:
+            print(f"CTA #{run['id']}: no pude leer las builds para las opciones: {exc!r}")
+            parsed = None
+        if parsed:
+            builds = parsed.get("builds", {})
+            try:
+                here = parsed["parties"][int(slot["party_no"]) - 1]["slots"][int(slot["position_no"]) - 1] or []
+            except (IndexError, KeyError, ValueError, TypeError):
+                here = []
+            slot_builds = [builds[b].get("name") for b in here
+                           if b in builds and builds[b].get("name") and builds[b].get("playstyle") != "battlemount"]
+    opts = cta_choice_options(parts, slot_builds, added)
+    return opts if len(opts) >= 2 else []
+
+
 async def cta_ask_slot_option(message, run_id: int, member, slot: dict, number: int):
-    """Si la posición tiene 2 o más opciones («A / B»), pregunta en el hilo cuál juega; se borra sola si no responde."""
-    options = cta_name_parts(slot.get("role_name"))
+    """Si la posición tiene 2 o más builds distintas, pregunta en el hilo cuál juega; se borra sola si no responde."""
+    run = cta_run_get(run_id)
+    options = await cta_slot_choices(run, slot) if run else []
     if len(options) < 2:
         return
     try:
