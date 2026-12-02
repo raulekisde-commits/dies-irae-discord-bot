@@ -4119,6 +4119,8 @@ def cta_db_init():
         # Migración aditiva: ids de los mensajes del tablero en el hilo de cada CTA.
         db_ensure_column(conn, "cta_runs", "board_message_ids_json", "TEXT NOT NULL DEFAULT '[]'")
         db_ensure_column(conn, "cta_runs", "panel_extra_ids_json", "TEXT NOT NULL DEFAULT '[]'")
+        # /cta nuevas: primer mensaje del panel (solo lista). message_id pasa a ser el 2.º, con botones e hilo. NULL = CTA vieja.
+        db_ensure_column(conn, "cta_runs", "panel_head_id", "INTEGER")
         db_ensure_column(conn, "cta_compositions", "builds_url", "TEXT")
         db_ensure_column(conn, "cta_compositions", "legacy_first", "INTEGER NOT NULL DEFAULT 0")
         # Rol creado al cerrar la CTA: NULL = pendiente, -1 = en proceso, 0 = no se pudo, otro = id del rol.
@@ -4909,12 +4911,13 @@ async def cta_refresh_board(run_id: int):
         channel = (guild.get_channel(int(run["channel_id"])) if guild else None) or bot.get_channel(int(run["channel_id"]))
         if channel is None:
             return
-        groups = cta_panel_groups(run)[1:]           # el primer grupo va en el panel principal
+        fixed = 2 if run.get("panel_head_id") else 1    # grupos que van en cabecera + mensaje con botones (o solo el panel)
+        groups = cta_panel_groups(run)[fixed:]
         try:                                         # CTA nuevas: siempre hay mensajes reservados (vacíos si no hacen falta)
             reserve = int(json.loads(run.get("snapshot_json") or "{}").get("reserve_msgs") or 0)
         except Exception:
             reserve = 0
-        groups = groups + [None] * max(0, reserve - 1 - len(groups))
+        groups = groups + [None] * max(0, reserve - fixed - len(groups))
         try:
             ids = [int(x) for x in json.loads(run.get("panel_extra_ids_json") or "[]")]
         except Exception:
@@ -4935,6 +4938,8 @@ async def cta_refresh_board(run_id: int):
                     msg_id = ids[i]
                 except discord.NotFound:
                     msg_id = None
+            if msg_id is None and run.get("final_state") is not None:
+                continue                             # CTA terminada o cancelada: no se vuelven a publicar mensajes borrados
             if msg_id is None:
                 sent = (await channel.send(CTA_EMPTY_MSG, allowed_mentions=CTA_NO_PINGS) if embeds is None
                         else await channel.send(embeds=embeds, allowed_mentions=CTA_NO_PINGS))
@@ -4967,13 +4972,25 @@ async def cta_refresh_panel(bot_obj, run_id: int):
             return
     thread_url = f"https://discord.com/channels/{run['guild_id']}/{run['thread_id']}" if run.get("thread_id") else None
     mid = int(run["message_id"])
-    embeds = cta_panel_groups(run)[0]
+    groups = cta_panel_groups(run)
+    head = int(run["panel_head_id"]) if run.get("panel_head_id") else None
+    if head:                                      # 1.er mensaje: solo lista · 2.º (message_id): resto de la lista + botones + hilo
+        head_embeds, embeds = groups[0], (groups[1] if len(groups) > 1 else [])
+        head_sig = cta_board_signature(head_embeds)
+        if cta_board_sent.get(head) != head_sig:
+            try:
+                await channel.get_partial_message(head).edit(embeds=head_embeds, allowed_mentions=CTA_NO_PINGS)
+                cta_board_sent[head] = head_sig
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                print(f"CTA #{run_id}: no se pudo actualizar el primer mensaje del panel: {exc}")
+    else:
+        embeds = groups[0]
     closed, final = run["status"] != "open", run.get("final_state") is not None
     sig = cta_board_signature(embeds, closed, final, thread_url)
     if cta_board_sent.get(mid) == sig:            # sin cambios: no gastar una edición
         return
     try:
-        await channel.get_partial_message(mid).edit(embeds=embeds,
+        await channel.get_partial_message(mid).edit(content=None if embeds else CTA_EMPTY_MSG, embeds=embeds,
                        view=CTAPanelView(run_id=int(run_id), closed=closed, thread_url=thread_url, final=final),
                        allowed_mentions=CTA_NO_PINGS)
         cta_board_sent[mid] = sig
@@ -5806,18 +5823,32 @@ async def cta_delete_thread(run: dict) -> bool:
 
 
 async def cta_delete_message(run: dict) -> bool:
-    """Borra solo el mensaje de la CTA del canal (su hilo de inscripción se va con él). No toca el split ni las stats."""
+    """Borra los mensajes del panel de la CTA del canal (principal, primer mensaje y continuaciones) y su hilo de inscripción.
+    No toca el split ni las stats."""
     try:
         ch = bot.get_channel(int(run["channel_id"])) or await bot.fetch_channel(int(run["channel_id"]))
         await cta_delete_thread(run)
-        msg = await ch.fetch_message(int(run["message_id"]))
-        await msg.delete()
-        return True
-    except discord.NotFound:
-        return True
     except Exception as exc:
         print(f"CTA #{run['id']}: no pude borrar el mensaje: {exc!r}")
         return False
+    try:
+        extra = [int(x) for x in json.loads(run.get("panel_extra_ids_json") or "[]")]
+    except Exception:
+        extra = []
+    ok = True
+    for mid in [run.get("panel_head_id"), run.get("message_id")] + extra:
+        if not mid:
+            continue
+        cta_board_sent.pop(int(mid), None)
+        try:
+            await ch.get_partial_message(int(mid)).delete()
+        except discord.NotFound:
+            pass
+        except Exception as exc:
+            print(f"CTA #{run['id']}: no pude borrar el mensaje {mid}: {exc!r}")
+            ok = False
+    db_execute("UPDATE cta_runs SET panel_extra_ids_json='[]' WHERE id=?", (int(run["id"]),))
+    return ok
 
 
 async def cta_ask_final(interaction: discord.Interaction, run_id: Optional[int], state: str):
@@ -8090,10 +8121,19 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
         run_id = cur.lastrowid
         conn.commit()
     run = cta_run_get(run_id)
-    message = None
+    message = head = None
     try:
-        message = await channel.send(content="@everyone @here" if scheduled else None, embeds=cta_panel_groups(run)[0], view=CTAPanelView(run_id=run_id),
-                                     allowed_mentions=discord.AllowedMentions(everyone=True) if scheduled else CTA_NO_PINGS)
+        groups = cta_panel_groups(run)
+        pings = discord.AllowedMentions(everyone=True) if scheduled else CTA_NO_PINGS
+        if snapshot["reserve_msgs"] >= 2:          # /cta: 1.er mensaje solo lista; botones e hilo en el 2.º (debajo de toda la lista)
+            head = await channel.send(content="@everyone @here" if scheduled else None, embeds=groups[0], allowed_mentions=pings)
+            db_execute("UPDATE cta_runs SET panel_head_id=? WHERE id=?", (head.id, run_id))
+            rest = groups[1] if len(groups) > 1 else []
+            message = await channel.send(content=None if rest else CTA_EMPTY_MSG, embeds=rest, view=CTAPanelView(run_id=run_id),
+                                         allowed_mentions=CTA_NO_PINGS)
+        else:
+            message = await channel.send(content="@everyone @here" if scheduled else None, embeds=groups[0], view=CTAPanelView(run_id=run_id),
+                                         allowed_mentions=pings)
         db_execute("UPDATE cta_runs SET message_id=? WHERE id=?", (message.id, run_id))
         thread = await message.create_thread(name=title[:100], auto_archive_duration=1440)
         db_execute("UPDATE cta_runs SET thread_id=? WHERE id=?", (thread.id, run_id))
@@ -8107,9 +8147,11 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
     except Exception as exc:
         print(f"Error publicando CTA #{run_id}: {exc}")
         db_execute("UPDATE cta_runs SET status='error' WHERE id=?", (run_id,))
-        if message is not None:
+        if message is not None or head is not None:
             try:
-                await message.edit(content="❌ No pude terminar de crear esta CTA.", embed=None, view=None)
+                await (head or message).edit(content="❌ No pude terminar de crear esta CTA.", embeds=[], view=None)
+                if head is not None and message is not None:
+                    await message.delete()
             except Exception:
                 pass
         return None, ("❌ No pude crear la CTA. Revisá que el bot tenga los permisos «Crear hilos públicos», "
