@@ -47,9 +47,9 @@ HTTP_RETRY_DELAY = 1.5
 RETRY_STATUS = {429, 500, 502, 503, 504}
 ROSTER_REFRESH_MINUTES = 30            # cada cuánto se vuelve a bajar la lista de miembros de la guild
 ROSTER_MAX_AGE_SECONDS = 24 * 3600      # una lista guardada sirve hasta 24 h aunque la API falle; recién después se vuelve a consultar en vivo
-MEMBER_COUNT_NAME = "Smogg {n}/300"       # nombre del canal contador de /canal miembros (n = miembros de la guild en el juego)
-SISTER_COUNT_NAME = "{guild} {n}/300"     # mismo contador para una guild hermana (ej. "Smogged 120/300")
-DISCORD_COUNT_NAME = "Miembros: {m} / Discord: {t}"   # contador de /canal discord (m = con rol Miembro, t = total del servidor)
+MEMBER_COUNT_NAME = "🛡️ Smogg {n}/300"       # nombre del canal contador de /canal miembros (n = miembros de la guild en el juego)
+SISTER_COUNT_NAME = "🛡️ {guild} {n}/300"     # mismo contador para una guild hermana (ej. "🛡️ Smogged 120/300")
+DISCORD_COUNT_NAME = "👥 Miembros: {m} / Discord: {t}"   # contador de /canal discord (m = con rol Miembro, t = total del servidor)
 DISCORD_COUNT_CHANNEL_KEY = "registro:canal_discord"
 ROSTER_MISS_REFRESH_SECONDS = 300       # si alguien no figura, se vuelve a bajar la lista como máximo cada 5 min (una sola consulta)
 
