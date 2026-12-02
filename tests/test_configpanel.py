@@ -137,7 +137,7 @@ class PanelTests(ConfigBase):
 class FuenteTests(unittest.TestCase):
     def test_bot_usa_los_ajustes(self):
         root = os.path.dirname(HERE)
-        src = open(os.path.join(root, "bot.py"), encoding="utf-8").read()
+        src = (open(os.path.join(root, "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(root, "cta.py"), encoding="utf-8").read())  # la CTA vive en cta.py
         for key in ("log", "cta", "content", "stats", "bomb", "combatlog", "split_panel", "split_log"):
             self.assertIn(f'bs.register("{key}"', src)
         self.assertIn("bs.configure(DB_PATH)", src)

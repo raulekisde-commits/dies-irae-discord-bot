@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 class CombatlogPrivadoTests(unittest.TestCase):
     def setUp(self):
-        self.src = open(os.path.join(HERE, "..", "bot.py"), encoding="utf-8").read()
+        self.src = (open(os.path.join(HERE, "..", "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(HERE, "..", "cta.py"), encoding="utf-8").read())  # la CTA vive en cta.py
 
     def test_canal_privado_configurable(self):
         self.assertIn('bs.register("combatlog_privado"', self.src)

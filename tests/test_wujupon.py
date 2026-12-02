@@ -1379,7 +1379,7 @@ class CombatlogRecompensaTests(DbBase):
 
 class CombatlogArchivoTextoTests(unittest.TestCase):
     def test_detecta_archivo_de_texto_en_bot(self):
-        src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+        src = (open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(os.path.dirname(__file__), "..", "cta.py"), encoding="utf-8").read())  # la CTA vive en cta.py
         self.assertIn("COMBATLOG_REWARD_CAP = 3", src)
         self.assertIn('COMBATLOG_TEXT_EXT = (".txt", ".log")', src)
         self.assertIn("await cta_combatlog_reward(message, int(rows[0][\"id\"]))", src)

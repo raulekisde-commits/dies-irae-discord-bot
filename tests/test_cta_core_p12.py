@@ -15,7 +15,7 @@ class M:
 class CoreP12(unittest.TestCase):
     """bot.py no se puede importar (arranca el bot): se ejecutan solo la regla de la Party 1 y 2 para Core y el regex de !liberar1y2."""
     def setUp(self):
-        src = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
+        src = (open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "cta.py"), encoding="utf-8").read())  # la CTA vive en cta.py
         tree = ast.parse(src)
         ns = {"Optional": Optional, "re": re}
         want = {"CTA_CORE_ROLE_ID", "CTA_CORE_PARTIES", "CTA_FREE_CORE_RE", "cta_core_error"}
