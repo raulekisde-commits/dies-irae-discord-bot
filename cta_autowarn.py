@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS cta_auto_warnings (
     warning_id INTEGER NOT NULL,
     PRIMARY KEY (cta_id, user_id, kind)
 );
+CREATE TABLE IF NOT EXISTS cta_auto_warning_dms (   -- a quién ya se le avisó por MD (para avisarle si después se le quita)
+    cta_id  INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    PRIMARY KEY (cta_id, user_id, kind)
+);
 """
 
 KINDS = ("voice_missing", "voice_extra", "kb_missing", "weapon_mismatch", "skipper")   # orden en el hilo de stats
@@ -101,3 +107,27 @@ def reconcile(db_path: str, guild_id: int, cta_id: int, desired: Dict[str, Set[i
     finally:
         conn.close()
     return added, removed
+
+
+def mark_dm(db_path: str, cta_id: int, kind: str, user_id: int) -> bool:
+    """Registra que se avisó por MD. False si ya estaba registrado (no avisar dos veces)."""
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            cur = conn.execute("INSERT OR IGNORE INTO cta_auto_warning_dms(cta_id, user_id, kind) VALUES (?,?,?)",
+                               (cta_id, user_id, kind))
+            return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def unmark_dm(db_path: str, cta_id: int, kind: str, user_id: int) -> bool:
+    """Borra el registro del MD. True si se le había avisado (corresponde avisar que se quitó)."""
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            cur = conn.execute("DELETE FROM cta_auto_warning_dms WHERE cta_id=? AND user_id=? AND kind=?",
+                               (cta_id, user_id, kind))
+            return cur.rowcount > 0
+    finally:
+        conn.close()

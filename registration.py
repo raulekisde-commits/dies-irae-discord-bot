@@ -49,6 +49,8 @@ ROSTER_REFRESH_MINUTES = 30            # cada cuánto se vuelve a bajar la lista
 ROSTER_MAX_AGE_SECONDS = 24 * 3600      # una lista guardada sirve hasta 24 h aunque la API falle; recién después se vuelve a consultar en vivo
 MEMBER_COUNT_NAME = "Smogg {n}/300"       # nombre del canal contador de /canal miembros (n = miembros de la guild en el juego)
 SISTER_COUNT_NAME = "{guild} {n}/300"     # mismo contador para una guild hermana (ej. "Smogged 120/300")
+DISCORD_COUNT_NAME = "Miembros: {m} / Discord: {t}"   # contador de /canal discord (m = con rol Miembro, t = total del servidor)
+DISCORD_COUNT_CHANNEL_KEY = "registro:canal_discord"
 ROSTER_MISS_REFRESH_SECONDS = 300       # si alguien no figura, se vuelve a bajar la lista como máximo cada 5 min (una sola consulta)
 
 # Comandos que siempre se pueden usar aunque no estés registrado (son los del propio registro).
@@ -430,6 +432,7 @@ class RegistrationCog(commands.Cog):
         except Exception:
             traceback.print_exc()
         await self.update_member_count_channel()
+        await self.update_discord_count_channel()
         await self.sync_guild_roles()
 
     # ---------- rol de las guilds hermanas (ej. rol "Smogged" para la gente de Smogged) ----------
@@ -556,6 +559,49 @@ class RegistrationCog(commands.Cog):
             if gname.casefold() in self._fresh_guilds:                  # sin lista nueva de esa guild no se toca su contador
                 await self._update_count_channel(gname)
         return out
+
+    # ---------- canal contador del Discord (/canal discord) ----------
+    def discord_count_name(self, guild: discord.Guild) -> str:
+        role = guild.get_role(self.member_role_id) if self.member_role_id else None
+        total = guild.member_count or len(guild.members)
+        return DISCORD_COUNT_NAME.format(m=len(role.members) if role is not None else 0, t=total)
+
+    async def update_discord_count_channel(self) -> Optional[str]:
+        """Renombra el canal de /canal discord a 'Miembros: N / Discord: M'. Solo lo edita si el nombre cambió."""
+        try:
+            cid = await self.run(rdb.get_flag, DISCORD_COUNT_CHANNEL_KEY, "")
+            guild = self.bot.get_guild(self.guild_id)
+            if not cid or guild is None:
+                return None
+            channel = guild.get_channel(int(cid))
+            if channel is None:
+                return None
+            name = self.discord_count_name(guild)
+            if channel.name != name:
+                await channel.edit(name=name, reason="Contador de miembros del Discord")
+            return name
+        except Exception:
+            traceback.print_exc()
+            return None
+
+    async def canal_discord(self, interaction: discord.Interaction, canal: Optional[discord.VoiceChannel], desactivar: bool):
+        if not can_manage(interaction.user):
+            return await _say(interaction, "🔒 Solo el Council o los administradores pueden usar este comando.")
+        if desactivar:
+            await self.run(rdb.set_flag, DISCORD_COUNT_CHANNEL_KEY, "")
+            return await _say(interaction, "✅ Contador del Discord desactivado: el canal ya no se renombra.")
+        if canal is None:
+            return await _say(interaction, "❌ Elegí el canal de voz que va a mostrar la cantidad.")
+        await interaction.response.defer(ephemeral=True)
+        await self.run(rdb.set_flag, DISCORD_COUNT_CHANNEL_KEY, str(canal.id))
+        await self.run(rdb.audit, interaction.user.id, "discord_count_channel_set", None, None, f"canal={canal.id}")
+        try:
+            await canal.edit(name=self.discord_count_name(interaction.guild), reason="Contador de miembros del Discord")
+        except discord.Forbidden:
+            return await _say(interaction, f"⚠️ Guardado, pero no tengo permiso para renombrar {canal.mention} (necesito **Gestionar canales**).")
+        except discord.HTTPException as exc:
+            return await _say(interaction, f"⚠️ Guardado, pero Discord no dejó renombrarlo ahora ({exc}). Se reintenta solo cada {ROSTER_REFRESH_MINUTES} min.")
+        await _say(interaction, f"✅ {canal.mention} ahora muestra **{canal.name}** y se actualiza solo cada {ROSTER_REFRESH_MINUTES} min.")
 
     async def _update_count_channel(self, gname: Optional[str]) -> Optional[str]:
         try:

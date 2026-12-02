@@ -164,7 +164,7 @@ class StatsCommandTests(KBBase):
     def test_grupo_stats_jugador_y_casino(self):
         g = kc.KillboardCog.stats_g
         self.assertEqual(g.name, "stats")
-        self.assertEqual(sorted(g.commands), ["casino", "jugador"])
+        self.assertEqual(sorted(g.commands), ["arma", "casino", "jugador"])
         calls = []
 
         async def winrate_slash(interaction, usuario):

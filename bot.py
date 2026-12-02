@@ -4123,6 +4123,8 @@ def cta_db_init():
         db_ensure_column(conn, "cta_compositions", "legacy_first", "INTEGER NOT NULL DEFAULT 0")
         # Rol creado al cerrar la CTA: NULL = pendiente, -1 = en proceso, 0 = no se pudo, otro = id del rol.
         db_ensure_column(conn, "cta_runs", "role_id", "INTEGER")
+        # Posición con varias opciones («GALATINAS / Spiked off cd»): cuál eligió el anotado (NULL = sin elegir).
+        db_ensure_column(conn, "cta_signups", "chosen_option", "TEXT")
         # Composiciones «track»: al cerrar la inscripción generan un split (/split) en vez de crear un rol.
         db_ensure_column(conn, "cta_compositions", "track", "INTEGER NOT NULL DEFAULT 0")
         db_ensure_column(conn, "cta_compositions", "ava", "INTEGER NOT NULL DEFAULT 0")     # 1 = el split de esta composición es un split-ava
@@ -4530,7 +4532,7 @@ def cta_try_signup(run_id: int, user_id: int, slot_key: str):
         if existing:
             if existing[1] is not None:
                 return ("locked", existing[0])
-            conn.execute("UPDATE cta_signups SET slot_key=?, signed_at=? WHERE cta_id=? AND user_id=?",
+            conn.execute("UPDATE cta_signups SET slot_key=?, signed_at=?, chosen_option=NULL WHERE cta_id=? AND user_id=?",
                          (slot_key, cta_now_iso(), run_id, user_id))
             return ("moved", existing[0])
         conn.execute("INSERT INTO cta_signups(cta_id,slot_key,user_id,signed_at) VALUES (?,?,?,?)",
@@ -4581,7 +4583,7 @@ def cta_staff_assign(run_id: int, target_id: int, slot_key: str, actor_id: int):
         if occupant:
             return ("occupied", int(occupant[0]))
         if existing:
-            conn.execute("UPDATE cta_signups SET slot_key=?, assigned_by=?, signed_at=? WHERE cta_id=? AND user_id=?",
+            conn.execute("UPDATE cta_signups SET slot_key=?, assigned_by=?, signed_at=?, chosen_option=NULL WHERE cta_id=? AND user_id=?",
                          (slot_key, actor_id, cta_now_iso(), run_id, target_id))
             return ("moved", existing[0])
         conn.execute("INSERT INTO cta_signups(cta_id,slot_key,user_id,assigned_by,signed_at) VALUES (?,?,?,?,?)",
@@ -4610,7 +4612,8 @@ def cta_slot_restricted(slot: dict) -> bool:
     return cu.required_role(slot.get("role_ids")) is not None
 
 
-def cta_party_specs(slots, assigned: Optional[dict] = None, show_roles: bool = False, color=None, locks: bool = True) -> list:
+def cta_party_specs(slots, assigned: Optional[dict] = None, show_roles: bool = False, color=None, locks: bool = True,
+                    choices: Optional[dict] = None) -> list:
     """Genera una lista de 'specs' (título + descripción) por party, con numeración global.
 
     Si `assigned` es un dict slot_key -> user_id se muestra quién ocupa cada posición."""
@@ -4631,7 +4634,9 @@ def cta_party_specs(slots, assigned: Optional[dict] = None, show_roles: bool = F
             if assigned is not None:
                 uid = assigned.get(cta_slot_key(s))
                 who = f"<@{uid}>" if uid else "*libre*"
-                lines.append(f"**{n}.** {cta_slot_label(s)} — {who}{mark}")
+                pick = (choices or {}).get(cta_slot_key(s)) if uid else None      # opción elegida en una posición con varias
+                label = cta_slot_label(dict(s, role_name=pick)) if pick else cta_slot_label(s)
+                lines.append(f"**{n}.** {label} — {who}{mark}")
             else:
                 lines.append(f"**{n}.** {cta_slot_label(s)}{mark}{extra}")
         label = f"PARTY {party_no} · posiciones {first}–{last}" if first != last else f"PARTY {party_no} · posición {first}"
@@ -4685,6 +4690,57 @@ def cta_run_context(run: dict):
     return snapshot, assigned
 
 
+def cta_signup_choices(run_id: int) -> dict:
+    """{slot_key: opción elegida} de los anotados en posiciones con varias opciones."""
+    return {r["slot_key"]: r["chosen_option"] for r in db_fetchall(
+        "SELECT slot_key, chosen_option FROM cta_signups WHERE cta_id=? AND chosen_option IS NOT NULL", (run_id,))}
+
+
+def cta_set_signup_option(run_id: int, user_id: int, slot_key: str, option: str) -> bool:
+    """Guarda qué opción eligió; False si ya no está anotado en esa posición."""
+    with db_immediate() as conn:
+        cur = conn.execute("UPDATE cta_signups SET chosen_option=? WHERE cta_id=? AND user_id=? AND slot_key=?",
+                           (option, run_id, user_id, slot_key))
+        return cur.rowcount > 0
+
+
+class CTASlotOptionChoiceView(discord.ui.View):
+    """Botones para que quien se anotó en una posición con varias opciones elija cuál juega. Solo los puede usar esa persona."""
+    def __init__(self, run_id: int, user_id: int, slot_key: str, number: int, options: list):
+        super().__init__(timeout=600)
+        self.run_id, self.user_id, self.slot_key, self.number = run_id, user_id, slot_key, number
+        for opt in options[:25]:
+            b = discord.ui.Button(label=opt[:80], style=discord.ButtonStyle.secondary)
+            b.callback = self._make_cb(opt)
+            self.add_item(b)
+
+    def _make_cb(self, option: str):
+        async def cb(interaction: discord.Interaction):
+            if interaction.user.id != self.user_id:
+                return await interaction.response.send_message("Esta elección no es para vos.", ephemeral=True)
+            ok = await asyncio.to_thread(cta_set_signup_option, self.run_id, self.user_id, self.slot_key, option)
+            self.stop()
+            text = (f"✅ <@{self.user_id}> juega la posición {self.number} como **{discord.utils.escape_markdown(option)}**." if ok
+                    else f"Ya no estás anotado en la posición {self.number}.")
+            await interaction.response.edit_message(content=text, view=None, allowed_mentions=CTA_NO_PINGS)
+            if ok:
+                cta_request_board_refresh(self.run_id)
+        return cb
+
+
+async def cta_ask_slot_option(message, run_id: int, member, slot: dict, number: int):
+    """Si la posición tiene 2 o más opciones («A / B»), pregunta en el hilo cuál juega; se borra sola si no responde."""
+    options = cta_name_parts(slot.get("role_name"))
+    if len(options) < 2:
+        return
+    try:
+        await message.channel.send(f"🔀 {member.mention}, la posición {number} tiene varias opciones: ¿cuál jugás?",
+                                   view=CTASlotOptionChoiceView(run_id, member.id, cta_slot_key(slot), number, options),
+                                   delete_after=600, allowed_mentions=discord.AllowedMentions(users=[member]))
+    except discord.HTTPException as exc:
+        print(f"CTA #{run_id}: no pude preguntar la opción de {member.id}: {exc!r}")
+
+
 def cta_board_specs(run: dict) -> list:
     """Embeds del panel principal: encabezado (estado + contador de anotados) y una tarjeta por party."""
     snapshot, assigned = cta_run_context(run)
@@ -4715,7 +4771,8 @@ def cta_board_specs(run: dict) -> list:
     count_line = f"👥 **Anotados: {occupied}/{total}**" if not extras else f"👥 **Anotados: {occupied + len(bombs) + len(cls)}** · posiciones {occupied}/{total}{extras}"
     header = {"title": f"⚔️ SMOGG · {cta_run_title(run)} · {run['composition_name']}",
               "description": f"{status}\n{count_line}{builds_line}{legacy_line}", "color": color}
-    specs = [header] + cta_party_specs(snapshot["slots"], assigned=assigned, color=color, locks=run.get("kind") != "content")
+    specs = [header] + cta_party_specs(snapshot["slots"], assigned=assigned, color=color, locks=run.get("kind") != "content",
+                                       choices=cta_signup_choices(int(run["id"])))
     if bombs:                                         # aparte, solo para mostrar: cuentan como anotados pero no ocupan posición
         specs += cta_bomb_group_specs(int(run["guild_id"]), bombs, cu.bomb_choices(DB_PATH, int(run["id"])))
     if cls:                                           # Combat Looters: también aparte, van al split como looters
@@ -6582,11 +6639,13 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
         cta_request_board_refresh(run_id)
         await cta_reply_short(message, f"Pasaste de la posición {old_no} a la {number} · {role_label}.", 10)
         await cta_flex_notice(message, run, member, slot)
+        await cta_ask_slot_option(message, run_id, member, slot, number)
     else:
         cta_audit(int(run["guild_id"]), member.id, "signup", run_id, cta_slot_key(slot))
         cta_request_board_refresh(run_id)
         await cta_ack_ok(message, f"Quedaste anotado en la posición {number} · {role_label}.")
         await cta_flex_notice(message, run, member, slot)
+        await cta_ask_slot_option(message, run_id, member, slot, number)
     return True
 
 
