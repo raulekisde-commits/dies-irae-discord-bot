@@ -394,3 +394,30 @@ class TestMonturaSinTier(unittest.TestCase):
         import buildcard
         self.assertEqual(buildcard.to_type({"itemId": "UNIQUE_MOUNT_ENT_SILVER"}), "UNIQUE_MOUNT_ENT_SILVER")
         self.assertEqual(buildcard.to_type({"itemId": "2H_CLAYMORE", "tier": "T7", "enchantment": 1}), "T7_2H_CLAYMORE@1")
+
+
+class TestSmoggEncabezadosAscii(unittest.TestCase):
+    """Supabase responde 500 si un encabezado lleva caracteres no ASCII (p. ej. «ñ» en el User-Agent)."""
+
+    def test_user_agent_ascii(self):
+        cw.SMOGG_UA.encode("ascii")
+
+    def test_post_usa_encabezados_ascii(self):
+        from unittest import mock
+        seen = {}
+
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"null"
+
+        def fake_urlopen(req, timeout=0):
+            seen.update(req.header_items())
+            return R()
+
+        with mock.patch.object(cw, "smogg_config", return_value=("https://x.supabase.co", "sb_publishable_x")), \
+             mock.patch.object(cw.urllib.request, "urlopen", fake_urlopen):
+            cw._smogg_post("bd_shared_comp", {"p_token": "a" * 24})
+        for k, v in seen.items():
+            v.encode("ascii")
+            k.encode("ascii")

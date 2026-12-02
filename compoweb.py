@@ -15,6 +15,8 @@ from dbutil import connect, write_tx, utcnow_iso
 SITE = "https://www.albionzvz.com"
 BUILD_API = SITE + "/api/public-library/builds/{id}"
 UA = "DiesIraeGuildBot/1.0 (consulta puntual autorizada por el dueño de AlbionZvZ; solo al ejecutar /compo importar|actualizar)"
+# a la web de Smogg / Supabase: solo ASCII (Supabase responde 500 si un encabezado lleva «ñ» u otros caracteres no ASCII)
+SMOGG_UA = "DiesIraeGuildBot/1.0 (bot de la guild Smogg; solo al ejecutar /compo importar|actualizar)"
 ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 CACHE_SECONDS = 3600                       # una build ya consultada hace menos de 1 hora no se vuelve a pedir al importar
 UPDATE_COOLDOWN = 300                      # entre /compo actualizar de la misma compo
@@ -192,7 +194,7 @@ def smogg_config(timeout: int = 15) -> Tuple[str, str]:
     if not (url and key):
         c = _smogg_cfg_cache.get("cfg")
         if not c or time.time() - c[2] > 3600:
-            req = urllib.request.Request(smogg_site() + "/config.js", headers={"User-Agent": UA})
+            req = urllib.request.Request(smogg_site() + "/config.js", headers={"User-Agent": SMOGG_UA})
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     js = r.read().decode("utf-8", "replace")
@@ -212,7 +214,7 @@ def smogg_config(timeout: int = 15) -> Tuple[str, str]:
 
 def _smogg_post(fn: str, body: dict, timeout: int = 20):
     url, key = smogg_config()
-    headers = {"apikey": key, "Content-Type": "application/json", "User-Agent": UA}
+    headers = {"apikey": key, "Content-Type": "application/json", "User-Agent": SMOGG_UA}
     if not key.startswith("sb_"):
         headers["Authorization"] = "Bearer " + key                    # claves «anon» viejas (JWT)
     req = urllib.request.Request(f"{url}/rest/v1/rpc/{fn}", data=json.dumps(body).encode(), headers=headers, method="POST")
