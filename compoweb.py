@@ -600,6 +600,8 @@ def plate_armors_by_party(parsed: dict, builds: Dict[str, dict]) -> List[Tuple[s
 def item_type(it: dict) -> str:
     """itemId de AlbionZvZ -> id de ítem de Albion para el render (T8_MAIN_MACE, T7_MEAL_X@2)."""
     iid = it.get("itemId") or ""
+    if iid.startswith("UNIQUE_"):                            # monturas de batalla de temporada: no llevan tier
+        return iid
     tier = (it.get("tier") or "").upper()
     m = re.match(r"^(.*)__T(\d)$", iid)
     if m:
