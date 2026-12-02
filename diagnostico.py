@@ -15,7 +15,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import registration_db as rdb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 COMMAND_LIMIT = 100                 # Discord admite como máximo 100 comandos / por servidor

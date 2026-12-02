@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from dbutil import connect, write_tx, utcnow_iso
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 MAX_ROLES_PER_PANEL = 20                                  # límite de Discord: 20 reacciones distintas por mensaje

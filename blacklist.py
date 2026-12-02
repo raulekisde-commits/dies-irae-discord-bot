@@ -10,10 +10,10 @@ from discord import app_commands
 from discord.ext import commands
 
 import blacklist_db as bdb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
+from permisos import STAFF_ROLE_ID
+from permisos import MIEMBRO_ROLE_ID
 NO_MENTIONS = discord.AllowedMentions.none()
 
 

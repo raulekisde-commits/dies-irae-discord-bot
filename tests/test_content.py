@@ -20,7 +20,9 @@ class ContentFuente(unittest.TestCase):
 
     def test_comando_y_permiso(self):
         self.assertIn('@bot.tree.command(name="content"', self.src)
-        self.assertIn("CONTENT_CREATOR_ROLE_ID = 1258562816512884808", self.src)
+        import permisos
+        self.assertEqual(permisos.CONTENT_CREATOR_ROLE_ID, 1258562816512884808)
+        self.assertIn("CONTENT_CREATOR_ROLE_ID", self.src.split("from permisos import (", 1)[1].split(")", 1)[0])
         self.assertIn("any(r.id == CONTENT_CREATOR_ROLE_ID for r in member.roles)", self.src)
         self.assertIn('kind="content"', self.src)
         self.assertIn('content_command.autocomplete("nombre")(content_name_autocomplete)', self.src)

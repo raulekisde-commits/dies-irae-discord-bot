@@ -21,7 +21,7 @@ import cores_db as odb
 import chestaudit_db as ca
 import foco_db as fdb
 from dbutil import connect
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 try:
     import statscard                                   # tarjeta PNG de /stats (Pillow); si falla, /stats manda el embed de texto
@@ -36,14 +36,14 @@ KB_GUILDS = (GUILD_NAME,) + tuple(x.split(":", 1)[0].strip() for x in os.getenv(
 GUILD_LABEL = "/".join(KB_GUILDS)
 REGION = os.getenv("ALBIONBB_REGION", "eu")
 BASE_URL = f"https://api.albionbb.com/{REGION}"
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-CALLER_ROLE_ID = int(os.getenv("CALLER_ROLE_ID", "1559711827422617720"))
-OPINOLOGO_ROLE_ID = int(os.getenv("OPINOLOGO_ROLE_ID", "1559747434651852880"))
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
+from permisos import STAFF_ROLE_ID
+from permisos import CALLER_ROLE_ID
+from permisos import OPINOLOGO_ROLE_ID
+from permisos import MIEMBRO_ROLE_ID
 MAX_BATTLES_PER_LOAD = 15
 USER_COOLDOWN = 10
-CORE_MEMBER_ROLE_ID = int(os.getenv("CORE_MEMBER_ROLE_ID", "1465833385804038427"))   # ex Legacy: se destaca en /stats
-COUNCIL_ROLE_ID = int(os.getenv("COUNCIL_ROLE_ID", "1257896977220501557"))
+from permisos import LEGACY_ROLE_ID as CORE_MEMBER_ROLE_ID   # ex Legacy: se destaca en /stats
+from permisos import COUNCIL_ROLE_ID
 # Rango que muestra la tarjeta de /stats: el de mayor prioridad que tenga la persona (Staff = Municipal).
 STATS_BLOCKED_CHANNEL_ID = int(os.getenv("STATS_BLOCKED_CHANNEL_ID", "1557135745523912875"))   # /stats no se usa acá…
 STATS_CHANNEL_HINT_ID = int(os.getenv("STATS_CHANNEL_HINT_ID", "1565174643642597467"))         # …se indica usar este
@@ -126,12 +126,10 @@ def voice_kb_text(missing, unknown, has_kb: bool, limit: int = 1900) -> str:
     return "\n".join(out)
 
 
-def _roles(m) -> set:
-    return {r.id for r in getattr(m, "roles", [])}
+from permisos import role_ids as _roles
 
 
-def is_staff_or_council(m) -> bool:
-    return can_manage(m) or STAFF_ROLE_ID in _roles(m)
+from permisos import is_staff_or_council
 
 
 def is_loader_in_cta(m) -> bool:

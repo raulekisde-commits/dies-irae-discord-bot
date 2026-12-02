@@ -12,10 +12,10 @@ from discord.ext import commands, tasks
 
 import exmiembros_db as edb
 from dbutil import utcnow_iso
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-RECRUITER_ROLE_ID = int(os.getenv("RECRUITER_ROLE_ID", "1257896905099444354"))
+from permisos import STAFF_ROLE_ID
+from permisos import RECRUITER_ROLE_ID
 GUILD_NAME = os.getenv("ALBION_GUILD_NAME", "Smogg")
 NO_MENTIONS = discord.AllowedMentions.none()
 SOURCES = {"salida": "detectado por el bot", "killboard": "killboards", "registro": "registro del bot", "reclutamiento": "reclutamiento"}

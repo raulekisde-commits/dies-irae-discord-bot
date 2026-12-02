@@ -14,7 +14,7 @@ from discord.ext import commands, tasks
 
 import economy_db as eco
 import sorteos_db as sdb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 from memberguard import button_block_reason
 
 NO_MENTIONS = discord.AllowedMentions.none()

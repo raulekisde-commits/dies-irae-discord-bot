@@ -11,14 +11,15 @@ from discord import app_commands
 from discord.ext import commands
 
 from dbutil import connect, write_tx, utcnow_iso
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
-LEGACY_ROLE_ID = int(os.getenv("LEGACY_ROLE_ID", "1465833385804038427"))
+from permisos import LEGACY_ROLE_ID
 GUEST_ROLE_ID = int(os.getenv("GUEST_ROLE_ID", "1565993695461777468"))
-PUBLIC_ROLE_ID = int(os.getenv("PUBLIC_ROLE_ID", "1266805315547041902"))
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
+from permisos import PUBLIC_ROLE_ID
+from permisos import MIEMBRO_ROLE_ID
+from permisos import STAFF_ROLE_ID
+from permisos import OBSERVACION_ROLE_ID
 REASON_MAX = 300
 
 SCHEMA = """
@@ -86,7 +87,7 @@ INFO_TEXTS = {
                  "• Decí con qué rol jugás (por ejemplo «voy de healer»). Si no lo escribís, el bot te lo pregunta con un menú.\n"
                  "• Un coach, Opinólogo, Staff o Council toma tu VOD y te responde en el mismo post: esa es tu devolución.\n\n"
                  "**Rol Observación**\n"
-                 "• Si tenés el rol <@&1559680220800360519>, tenés que subir **mínimo 3 VODs por semana** (la semana va de lunes a domingo, hora UTC).\n"
+                 f"• Si tenés el rol <@&{OBSERVACION_ROLE_ID}>, tenés que subir **mínimo 3 VODs por semana** (la semana va de lunes a domingo, hora UTC).\n"
                  "• Los miembros sin ese rol también pueden subir VODs para pedir devolución, pero no tienen mínimo.\n\n"
                  "**Comandos**\n"
                  "• `/coaching mis-vods` — cuántos VODs subiste esta semana y cuántos te faltan.\n"
@@ -409,8 +410,7 @@ INFO_STAFF_PAGE2 = {
 INFO_STAFF["economia"] = INFO_STAFF["economia"] + ("\n• **Guild Shop** (`/panel shop [canal]`, Council): publica el Top Vendedores y el panel de compra. Quien compra abre un ticket con el rol Seller; la venta se confirma ahí. Los logs van al canal de `/canal logs guildshop`.")
 
 
-def _roles(m) -> set:
-    return {r.id for r in getattr(m, "roles", [])}
+from permisos import role_ids as _roles
 
 
 GUEST_KINDS = ("guest", "premium")

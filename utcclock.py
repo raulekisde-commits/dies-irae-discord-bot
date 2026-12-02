@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import utcclock_db as udb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 TICK_SECONDS = 20

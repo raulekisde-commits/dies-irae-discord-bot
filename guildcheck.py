@@ -30,11 +30,11 @@ from discord.ext import commands, tasks
 import coaching_db as cdb
 import guildcheck_db as gdb
 import historial as hist
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 from registration import YesNoView, can_admin_registro
 
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
-OBSERVACION_ROLE_ID = int(os.getenv("OBSERVACION_ROLE_ID", "1559680220800360519"))
+from permisos import MIEMBRO_ROLE_ID
+from permisos import OBSERVACION_ROLE_ID
 MAX_EXPORT_BYTES = 2_000_000
 LEAVE_CHECK_MINUTES = 30
 NEW_LINK_DAYS = 5                  # /miembros poca-asistencia: los vinculados hace 5 días o menos van aparte

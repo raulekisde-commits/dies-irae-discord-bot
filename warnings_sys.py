@@ -10,10 +10,10 @@ from discord import app_commands
 from discord.ext import commands
 
 from dbutil import connect, write_tx, utcnow_iso
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
+from permisos import STAFF_ROLE_ID
 REASON_MAX = 500
 LIST_MAX = 15
 

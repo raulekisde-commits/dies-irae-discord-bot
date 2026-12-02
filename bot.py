@@ -17,6 +17,7 @@ import asyncio
 import random
 import sqlite3
 import botsettings as bs
+import permisos
 import foco_db as _foco_db
 import json
 from decimal import Decimal
@@ -443,19 +444,15 @@ CATEGORY_ID = 1257902293609742346
 LOG_CHANNEL_ID = 1462207061902496037
 bs.register("log", "Logs generales del bot", LOG_CHANNEL_ID, "Registro general de acciones del bot (staff, reclutamiento, etc.)")
 
-RECRUITER_ROLE_ID = 1257896905099444354
-CONTENT_CREATOR_ROLE_ID = 1258562816512884808     # puede usar /content (iniciar CTA de content)
-LOG_UPLOADER_ROLE_ID = 1462619849221079235      # puede subir combatlog y chestlog (además de Staff/Council)
+# Roles de la guild: salen de permisos.py (un solo lugar para todo el bot)
+from permisos import (RECRUITER_ROLE_ID, CONTENT_CREATOR_ROLE_ID, LOG_UPLOADER_ROLE_ID, MIEMBRO_ROLE_ID,
+                      PUBLIC_ROLE_ID, STAFF_ROLE_ID, CALLER_ROLE_ID, COUNCIL_ROLE_ID, OBSERVACION_ROLE_ID)
 FLEX_ROLE_ID = 1558522576743964762                # puede anotarse en cualquier posición de una CTA, sin importar los roles pedidos
-MIEMBRO_ROLE_ID = 1257896455860129822
 TANK_ROLE_ID = 1260755129754189854
 HEALER_ROLE_ID = 1260755151296266331
 SUPP_ROLE_ID = 1260755342472646656
 DPS_ROLE_ID = 1260755289062248458
 BATTLE_MOUNT_ROLE_ID = 1469369363739181087
-
-PUBLIC_ROLE_ID = 1266805315547041902
-STAFF_ROLE_ID = 1257896709246423083
 
 COOLDOWN_SECONDS = 60
 RECRUIT_COOLDOWN_SECONDS = 20 * 60   # entre aperturas de postulación (botón ⚡ Abrir Postulación)
@@ -467,7 +464,7 @@ TIMERS_ROLE_NAME_FALLBACK = "timers"
 TIMER_ALERT_CHANNEL_ID = 1462184630835740732
 TIMER_ALERT_MINUTES_BEFORE = 60
 
-TIMERS_ALERT_ROLE_ID = 1258562816512884808
+TIMERS_ALERT_ROLE_ID = 1258562816512884808   # rol al que se avisa de los timers (hoy es el mismo rol de Discord que Content Creator)
 
 TIMERS_BOARD_CHANNEL_ID = 1462516135361777875
 TIMERS_BOARD_TITLE = "⏱ Timers Activos"
@@ -857,34 +854,12 @@ def restore_persistent_state(guild: discord.Guild):
                 active_foco_tickets[int(uid)] = channel.id
 
 
-def is_staff_member(member: discord.Member) -> bool:
-    staff_role = member.guild.get_role(STAFF_ROLE_ID)
-    return (staff_role is not None) and (staff_role in member.roles)
-
-CALLER_ROLE_ID = int(os.getenv("CALLER_ROLE_ID", "1559711827422617720"))
-COUNCIL_ROLE_ID = int(os.getenv("COUNCIL_ROLE_ID", "1257896977220501557"))
-
-
-def is_council_or_admin(member) -> bool:
-    """Council, dueño del servidor o administrador."""
-    from guildshop import can_manage as _can_manage
-    return isinstance(member, discord.Member) and _can_manage(member)
-
-
-def is_staff_or_council(member) -> bool:
-    return isinstance(member, discord.Member) and (is_staff_member(member) or is_council_or_admin(member))
-
-
-def can_upload_logs(member) -> bool:
-    """Quien puede subir combatlog y chestlog: el rol de logs, Staff, Council y administradores."""
-    return isinstance(member, discord.Member) and (
-        is_staff_or_council(member) or any(r.id == LOG_UPLOADER_ROLE_ID for r in member.roles))
-
-
-def is_cta_manager(member) -> bool:
-    """Quien puede iniciar y administrar CTA: Staff, Caller, Council y administradores."""
-    return isinstance(member, discord.Member) and (
-        is_council_or_admin(member) or any(r.id in {STAFF_ROLE_ID, CALLER_ROLE_ID} for r in member.roles))
+# Reglas de permisos: viven en permisos.py; acá solo se exponen con los nombres que usa el resto de bot.py.
+is_staff_member = permisos.is_staff
+is_council_or_admin = permisos.is_council_or_admin
+is_staff_or_council = permisos.is_staff_or_council
+can_upload_logs = permisos.can_upload_logs
+is_cta_manager = permisos.is_cta_manager
 
 
 # ---------- UTILIDADES ----------
@@ -2360,7 +2335,6 @@ import mainrole_db as _mrdb_recruit
 import ctautil as _cu_recruit
 import bombs_db as _bdb_recruit
 RECRUIT_CTA_ROLES = {rid: name for rid, name in _cu_recruit.PLAYED_ROLES.items() if name != "Bomb"}
-OBSERVACION_ROLE_ID = int(os.getenv("OBSERVACION_ROLE_ID", "1559680220800360519"))
 
 
 class RecruitRolesView(discord.ui.View):
@@ -3743,7 +3717,7 @@ SPLIT_PANEL_CHANNEL_ID = 1557432820257923183
 bs.register("split_panel", "Panel de venta de tabs (/tabsell)", SPLIT_PANEL_CHANNEL_ID, "")
 SPLIT_LOG_CHANNEL_ID = 1557434386775932969
 bs.register("split_log", "Registro de ventas de tabs (/tabsell)", SPLIT_LOG_CHANNEL_ID, "")
-SPLIT_SELLER_ROLE_IDS = {1257896709246423083, 1257896977220501557}
+SPLIT_SELLER_ROLE_IDS = {STAFF_ROLE_ID, COUNCIL_ROLE_ID}
 SPLIT_PING_ROLE_ID = 1468314531825713338
 SPLIT_DEFAULT_DISCOUNT = 15.0
 
@@ -4298,7 +4272,7 @@ def cta_user_has_role(member: discord.Member, role_ids: list[int], mode: str) ->
     return bool(required & member_roles)      # alcanza con tener uno de los roles pedidos
 
 
-CTA_LEGACY_ROLE_ID = 1465833385804038427
+CTA_LEGACY_ROLE_ID = permisos.LEGACY_ROLE_ID
 CTA_LEGACY_MINUTES = 5
 
 
@@ -5501,8 +5475,8 @@ STATS_CHANNEL_ID = int(os.getenv("STATS_CHANNEL_ID", str(cu.STATS_CHANNEL_ID)))
 bs.register("stats", "Panel de stats de las CTA", STATS_CHANNEL_ID, "Acá se publica el panel y el hilo de stats al cerrar una CTA")
 BOMB_CHANNEL_ID = int(os.getenv("BOMB_CHANNEL_ID", str(cu.BOMB_CHANNEL_ID)))
 bs.register("bomb", "Paneles de Bomb", BOMB_CHANNEL_ID, "Acá se publica el panel (con su hilo) para anotar a los Bomb")
-BOMB_ROLE_ID = int(os.getenv("BOMB_ROLE_ID", str(cu.BOMB_ROLE_ID)))
-COMBAT_LOOTER_ROLE_ID = int(os.getenv("COMBAT_LOOTER_ROLE_ID", str(cu.COMBAT_LOOTER_ROLE_ID)))
+BOMB_ROLE_ID = permisos.BOMB_ROLE_ID
+COMBAT_LOOTER_ROLE_ID = permisos.COMBAT_LOOTER_ROLE_ID
 
 
 # ---------- Bomb: panel + hilo para anotar gente del rol Bomb a una CTA ----------

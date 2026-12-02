@@ -14,7 +14,8 @@ import botsettings as bs
 import economy_db as eco
 import embo_db
 import embo_tickets_db as etdb
-from guildshop import COUNCIL_ROLE_ID, safe_channel_name
+from guildshop import safe_channel_name
+from permisos import COUNCIL_ROLE_ID
 
 NO_MENTIONS = discord.AllowedMentions.none()
 PING = discord.AllowedMentions(roles=True, users=True, everyone=False)

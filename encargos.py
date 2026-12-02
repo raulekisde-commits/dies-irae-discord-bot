@@ -14,18 +14,18 @@ from discord.ext import commands, tasks
 import botsettings as bs
 import encargos_db as edb
 from paging import PagedView, chunk
-from guildshop import can_manage, COUNCIL_ROLE_ID
+from permisos import is_council_or_admin as can_manage, COUNCIL_ROLE_ID
 
 NO_MENTIONS = discord.AllowedMentions.none()
 TASK_LOG_CHANNEL_ID = int(os.getenv("TASK_LOG_CHANNEL_ID", "1566014626309873776"))
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-OPINOLOGO_ROLE_ID = int(os.getenv("OPINOLOGO_ROLE_ID", "1559747434651852880"))
+from permisos import STAFF_ROLE_ID
+from permisos import OPINOLOGO_ROLE_ID
 TASKS_CHANNEL_ID = int(os.getenv("TASKS_CHANNEL_ID", "1565986098679644270"))
 bs.register("task_log", "Registro de tareas terminadas", TASK_LOG_CHANNEL_ID, "Acá queda el registro de cada tarea terminada o cancelada")
 bs.register("tasks", "Panel de tareas", TASKS_CHANNEL_ID, "Canal donde se publican las tareas del Staff")
 bs.register("task_log_cmd", "Registro de tareas de /tarea", lambda: bs.get("task_log"),
             "Registro de las tareas creadas con /tarea crear (si no se configura, van al registro de tareas)")
-COACHING_ROLE_ID = int(os.getenv("COACHING_ROLE_ID", "1566691393726980167"))
+from permisos import COACHING_ROLE_ID
 STAFF_PING = discord.AllowedMentions(users=False, roles=[discord.Object(id=STAFF_ROLE_ID)], everyone=False)
 
 COLORS = {"open": discord.Color.orange(), "taken": discord.Color.blue(), "done": discord.Color.green()}
@@ -41,13 +41,10 @@ async def _say(interaction: discord.Interaction, text: str):
         traceback.print_exc()
 
 
-def _roles(member) -> set:
-    return {r.id for r in getattr(member, "roles", [])}
+from permisos import role_ids as _roles
 
 
-def is_staff_or_council(member) -> bool:
-    """Staff, Council, dueño o administrador."""
-    return can_manage(member) or STAFF_ROLE_ID in _roles(member)
+from permisos import is_staff_or_council  # Staff, Council, dueño o administrador
 
 
 def can_take(member) -> bool:

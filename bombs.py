@@ -16,16 +16,16 @@ from discord import app_commands
 from discord.ext import commands
 
 import bombs_db as bdb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-RECRUITER_ROLE_ID = int(os.getenv("RECRUITER_ROLE_ID", "1257896905099444354"))
-BOMB_COMMON_ROLE_ID = int(os.getenv("BOMB_COMMON_ROLE_ID", "1565982191945519194"))     # rol que tienen todos los de cualquier bomb
+import permisos
+from permisos import STAFF_ROLE_ID
+from permisos import RECRUITER_ROLE_ID
+BOMB_COMMON_ROLE_ID = int(os.getenv("BOMB_COMMON_ROLE_ID") or permisos.BOMB_ROLE_ID)     # rol que tienen todos los de cualquier bomb
 NO_MENTIONS = discord.AllowedMentions.none()
 
 
-def _roles(m) -> set:
-    return {getattr(r, "id", None) for r in getattr(m, "roles", [])}
+from permisos import role_ids as _roles
 
 
 def can_define(member) -> bool:

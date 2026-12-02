@@ -82,7 +82,7 @@ def _tracked(d, x, y, text, f, fill, spacing=2.0, anchor_right=False):
 # ---------- guild del jugador (Smogg / Smogged) en las tarjetas de /stats, casino y /bal ----------
 MAIN_GUILD = os.getenv("ALBION_GUILD_NAME", "Smogg")
 SISTER_GUILDS = [x.split(":", 1)[0].strip() for x in os.getenv("ALBION_EXTRA_GUILDS", "Smogged:PrAIGLB7QDiq2aARE6brwQ").split(",") if ":" in x]
-MEMBER_ROLE = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
+from permisos import MIEMBRO_ROLE_ID as MEMBER_ROLE
 SISTER_COLOR = (150, 196, 220)                     # celeste acero: distingue a la guild hermana del dorado de la principal
 
 

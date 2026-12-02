@@ -10,9 +10,9 @@ from discord import app_commands
 from discord.ext import commands
 
 import alters_db as adb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
+from permisos import STAFF_ROLE_ID
 NO_MENTIONS = discord.AllowedMentions.none()
 
 

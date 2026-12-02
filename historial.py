@@ -11,10 +11,10 @@ from typing import Dict, List, Optional
 import discord
 from discord import app_commands
 
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 from registration import GAMEINFO_BASES, HTTP_TIMEOUT, STAFF_ROLE_ID
 
-RECRUITER_ROLE_ID = 1257896905099444354
+from permisos import RECRUITER_ROLE_ID
 NO_MENTIONS = discord.AllowedMentions.none()
 MAX_COMPANIONS = 15
 MAX_GUILD_ROWS = 10
