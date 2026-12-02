@@ -508,15 +508,25 @@ ALBIONBB_BATTLE_URL = f"{ALBIONBB_BASE_URL}/battles"
 ALBIONBB_KILLS_URL = f"{ALBIONBB_BASE_URL}/battles/kills"
 # ================== FOCO DONOR TICKETS (NUEVO) ==================
 FOCO_CATEGORY_ID = 1468340293571973273        
-FOCO_NOTIFY_USER_ID = 350688193903067140       # a quien se etiqueta cuando se abre un ticket de Foco Donor (en vez del Staff)
 FOCO_LOG_CHANNEL_ID = 1468345144502915313
 bs.register("foco_log", "Log de Foco Donor", FOCO_LOG_CHANNEL_ID, "Donaciones de foco aprobadas (/canal log-foco)")
 
 FOCO_TOPIC_PREFIX = "FOCO_DONOR"
 FOCO_PANEL_DESC = (
     "Presioná el botón para donar foco a la guild.\n\n"
-    "🎰 **Por cada donación aprobada recibís una tirada del Wujupón.**"
+    "🎰 **Por cada donación aprobada recibís tiradas del Wujupón: 1 con baja spec, 3 con spec.**"
 )
+# Bioma (ciudad) -> (rol Crafter que se etiqueta, ítems que se craftean ahí)
+FOCO_BIOMES = {
+    "Thetford": (1577816302956060834, ["Nature Staff", "Mace", "Fire Staff", "Leather Jacket", "Cloth Cowl", "War Gloves",
+                                       "Shapeshifter Staffs", "Gathering Tools", "Gathering Gear", "Food"]),
+    "Lymhurst": (1577815833122439260, ["Sword", "Bow", "Arcane Staff", "Leather Hood", "Leather Shoes"]),
+    "Bridgewatch": (1577816001788252273, ["Crossbow", "Dagger", "Cursed Staff", "Plate Armor", "Cloth Sandals"]),
+    "Martlock": (1577816022814163085, ["Axe", "Quarterstaff", "Frost Staff", "Plate Boots", "Off-hands"]),
+    "Fort Sterling": (1577816373541998682, ["Hammer", "Spear", "Holy Staff", "Plate Helmet", "Cloth Robe"]),
+}
+FOCO_SPINS_LOW_SPEC = 1
+FOCO_SPINS_SPEC = 3
 
 ticket_images = {}         
 active_applications = {}
@@ -1087,13 +1097,17 @@ def _sanitize_topic_value(s: str, max_len: int = 200) -> str:
         s = s[:max_len - 1] + "…"
     return s
 
-def make_foco_topic(user_id: int, foco: str, t6: str, spec70: str, quiero: str = "") -> str:
-    # topic de Discord: máx. 1024 caracteres
+def make_foco_topic(user_id: int, foco: str, items: List[str]) -> str:
+    # topic de Discord: máx. 1024 caracteres (30 ítems entran de sobra)
     foco_v = _sanitize_topic_value(foco, 40)
-    t6_v = _sanitize_topic_value(t6, 280)
-    spec_v = _sanitize_topic_value(spec70, 280)
-    quiero_v = _sanitize_topic_value(quiero, 200) or "-"
-    return f"{FOCO_TOPIC_PREFIX}|uid={user_id}|foco={foco_v}|t6={t6_v}|spec={spec_v}|quiero={quiero_v}"
+    items_v = _sanitize_topic_value(", ".join(items), 700) or "-"
+    biomes_v = ", ".join(foco_biomes_of(items)) or "-"
+    return f"{FOCO_TOPIC_PREFIX}|uid={user_id}|foco={foco_v}|items={items_v}|biomas={biomes_v}"
+
+def foco_biomes_of(items: List[str]) -> List[str]:
+    """Biomas distintos de los ítems elegidos, en el orden de FOCO_BIOMES."""
+    chosen = set(items)
+    return [b for b, (_r, its) in FOCO_BIOMES.items() if chosen.intersection(its)]
 
 def parse_foco_topic(topic: Optional[str]) -> dict:
     data = {}
@@ -2554,41 +2568,67 @@ class RecruitTicketView(discord.ui.View):
 
 
 # ================== FOCO DONOR SYSTEM ==================
+def _foco_select_groups() -> List[List[str]]:
+    """Agrupa biomas en selects de hasta 10 ítems (Discord: máx. 25 opciones por select, 5 filas por mensaje)."""
+    groups, cur, n = [], [], 0
+    for biome, (_r, items) in FOCO_BIOMES.items():
+        if cur and n + len(items) > 10:
+            groups.append(cur)
+            cur, n = [], 0
+        cur.append(biome)
+        n += len(items)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+class FocoItemSelect(discord.ui.Select):
+    def __init__(self, biomes: List[str]):
+        options = [discord.SelectOption(label=item, value=item, description=biome)
+                   for biome in biomes for item in FOCO_BIOMES[biome][1]]
+        super().__init__(placeholder=" / ".join(biomes), min_values=0, max_values=len(options), options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        self.view.chosen[self.placeholder] = list(self.values)
+        await interaction.response.defer()
+
+
+class FocoItemsView(discord.ui.View):
+    """Paso 1 del ticket: elegir qué craftear (varios ítems, agrupados por bioma)."""
+    def __init__(self, opener: discord.Member):
+        super().__init__(timeout=600)
+        self.opener = opener
+        self.chosen: dict = {}
+        for biomes in _foco_select_groups():
+            self.add_item(FocoItemSelect(biomes))
+
+    @discord.ui.button(label="Continuar", style=discord.ButtonStyle.success, row=4)
+    async def next_step(self, interaction: discord.Interaction, button: discord.ui.Button):
+        items = [it for vals in self.chosen.values() for it in vals]
+        if not items:
+            return await respond_ephemeral(interaction, "❌ Elegí al menos un ítem para craftear.")
+        await interaction.response.send_modal(FocoDonorModal(self.opener, items))
+
+
 class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
     foco = discord.ui.TextInput(
-        label="¿Cuánto foco tenés?",
-        placeholder="Ej: 30000",
+        label="¿Cuánto foco querés donar?",
+        placeholder="Ej: 30000 o 30k",
         required=True,
         max_length=40
     )
-    t6 = discord.ui.TextInput(
-        label="¿Qué ítems a T6 podés craftear?",
-        placeholder="Ej: Hellion Jacket, Bloodletter, Cleric Robe",
-        required=True,
-        style=discord.TextStyle.paragraph,
-        max_length=280
-    )
-    spec70 = discord.ui.TextInput(
-        label="¿Qué ítems tenés con spec 70+?",
-        placeholder="Ej: Hellion Jacket 100, Bloodletter 80",
-        required=True,
-        style=discord.TextStyle.paragraph,
-        max_length=280
-    )
-    quiero = discord.ui.TextInput(
-        label="¿Querés craftear algún ítem en específico?",
-        placeholder="Opcional. Ej: Bloodletter",
-        required=False,
-        max_length=200
-    )
 
-    def __init__(self, opener: discord.Member):
+    def __init__(self, opener: discord.Member, items: List[str]):
         super().__init__(timeout=None)
         self.opener = opener
+        self.items = items
 
     async def on_submit(self, interaction: discord.Interaction):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await respond_ephemeral(interaction, "❌ Solo disponible en el servidor.")
+        amount = _foco_db.parse_amount(str(self.foco.value))
+        if amount is None or amount <= 0 or amount > _foco_db.MAX_AMOUNT:
+            return await respond_ephemeral(interaction, "❌ El foco tiene que ser un número (ej: 30000 o 30k).")
 
         guild = interaction.guild
         user_id = interaction.user.id
@@ -2621,17 +2661,13 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         if bot_member:
             overwrites[bot_member] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)
 
-        # La persona que recibe el aviso tiene que poder ver el canal.
-        notify_member = guild.get_member(FOCO_NOTIFY_USER_ID)
-        if notify_member is None:
-            try:
-                notify_member = await guild.fetch_member(FOCO_NOTIFY_USER_ID)
-            except Exception:
-                notify_member = None
-        if notify_member is not None:
-            overwrites[notify_member] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+        # Rol Crafter de cada bioma distinto: se etiqueta y tiene que poder ver el canal.
+        biomes = foco_biomes_of(self.items)
+        crafter_roles = [r for r in (guild.get_role(FOCO_BIOMES[b][0]) for b in biomes) if r is not None]
+        for role in crafter_roles:
+            overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
 
-        topic = make_foco_topic(user_id, str(self.foco.value), str(self.t6.value), str(self.spec70.value), str(self.quiero.value or ""))
+        topic = make_foco_topic(user_id, str(self.foco.value), self.items)
 
         try:
             channel = await guild.create_text_channel(
@@ -2648,13 +2684,13 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         active_foco_tickets[user_id] = channel.id
 
         # Mensaje inicial en el canal
+        chosen = set(self.items)
+        lines = [f"**{b}:** " + ", ".join(it for it in FOCO_BIOMES[b][1] if it in chosen) for b in biomes]
         embed = discord.Embed(
             title="💠 Foco Donor",
             description=(
-                f"**Foco:** `{self.foco.value}`\n"
-                f"**Ítems que puede craftear a T6:** `{self.t6.value}`\n"
-                f"**Ítems con spec 70+:** `{self.spec70.value}`\n"
-                f"**Ítem que quiere craftear:** `{self.quiero.value or '-'}`\n\n"
+                f"**Foco a donar:** `{self.foco.value}`\n\n"
+                "**Quiere craftear:**\n" + "\n".join(lines) + "\n\n"
                 "Un Staff va a revisar tu donación."
             ),
             color=discord.Color.blurple()
@@ -2662,21 +2698,30 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         embed.set_footer(text="Smogg Foco Donor System")
 
         await channel.send(
-            content=f"{interaction.user.mention} <@{FOCO_NOTIFY_USER_ID}>",
+            content=" ".join([interaction.user.mention] + [r.mention for r in crafter_roles]),
             embed=embed,
             view=FocoTicketActionView(),
-            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+            allowed_mentions=discord.AllowedMentions(users=True, roles=crafter_roles, everyone=False),
         )
 
         await respond_ephemeral(interaction, f"✅ Ticket creado: {channel.mention}")
 
+class FocoSpecView(discord.ui.View):
+    """Al cerrar exitoso: quien cierra elige si el crafter fue de baja spec (1 tirada) o con spec (3)."""
+    def __init__(self, foco_default: Optional[int]):
+        super().__init__(timeout=300)
+        self.foco_default = foco_default
+
+    @discord.ui.button(label=f"Baja spec ({FOCO_SPINS_LOW_SPEC} Wujupón)", style=discord.ButtonStyle.secondary)
+    async def low_spec(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(FocoCloseModal(self.foco_default, FOCO_SPINS_LOW_SPEC))
+
+    @discord.ui.button(label=f"Con spec ({FOCO_SPINS_SPEC} Wujupones)", style=discord.ButtonStyle.success)
+    async def spec(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(FocoCloseModal(self.foco_default, FOCO_SPINS_SPEC))
+
+
 class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
-    tiradas = discord.ui.TextInput(
-        label="Tiradas de Wujupón a dar (0 = ninguna)",
-        default="1",
-        required=True,
-        max_length=4
-    )
     foco_donado = discord.ui.TextInput(
         label="Foco donado (para /stats)",
         placeholder="Ej: 30000 o 30k",
@@ -2684,8 +2729,9 @@ class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
         max_length=20
     )
 
-    def __init__(self, foco_default: Optional[int] = None):
+    def __init__(self, foco_default: Optional[int] = None, spins: int = FOCO_SPINS_LOW_SPEC):
         super().__init__()
+        self.spins = spins
         if foco_default is not None:
             self.foco_donado.default = str(foco_default)
 
@@ -2696,12 +2742,7 @@ class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
         if not isinstance(ch, discord.TextChannel) or interaction.guild is None:
             return await respond_ephemeral(interaction, "❌ Este canal no es válido para esta acción.")
 
-        try:
-            n = int(str(self.tiradas.value).strip())
-        except ValueError:
-            return await respond_ephemeral(interaction, "❌ La cantidad de tiradas tiene que ser un número (0 o más).")
-        if n < 0 or n > 1000:
-            return await respond_ephemeral(interaction, "❌ La cantidad de tiradas tiene que estar entre 0 y 1000.")
+        n = self.spins
         foco_amount = _foco_db.parse_amount(str(self.foco_donado.value))
         if foco_amount is None or foco_amount > _foco_db.MAX_AMOUNT:
             return await respond_ephemeral(interaction, "❌ El foco donado tiene que ser un número (ej: 30000 o 30k).")
@@ -2709,7 +2750,7 @@ class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
         info = parse_foco_topic(ch.topic)
         uid = info.get("uid")
         foco = info.get("foco", "N/D")
-        item = info.get("t6") or info.get("item", "N/D")
+        item = info.get("items") or info.get("t6") or info.get("item", "N/D")
         if not uid:
             return await respond_ephemeral(interaction, "❌ No pude leer los datos del ticket.")
 
@@ -2787,7 +2828,8 @@ class FocoTicketActionView(discord.ui.View):
         if not parse_foco_topic(ch.topic).get("uid"):
             return await respond_ephemeral(interaction, "❌ No pude leer los datos del ticket.")
         info = parse_foco_topic(getattr(interaction.channel, "topic", None))
-        await interaction.response.send_modal(FocoCloseModal(_foco_db.parse_amount(info.get("foco"))))
+        await interaction.response.send_message("¿El crafter fue de baja spec o con spec?",
+                                                view=FocoSpecView(_foco_db.parse_amount(info.get("foco"))), ephemeral=True)
 
     @discord.ui.button(
         label="❌ Rechazar Donación",
@@ -2803,7 +2845,7 @@ class FocoTicketActionView(discord.ui.View):
 
         info = parse_foco_topic(ch.topic)
         uid = info.get("uid")
-        item = info.get("quiero") if info.get("quiero") not in (None, "", "-") else info.get("item", "ese ítem")
+        item = next((info.get(k) for k in ("items", "quiero") if info.get(k) not in (None, "", "-")), info.get("item", "ese ítem"))
 
         if not uid:
             return await respond_ephemeral(interaction, "❌ No pude leer los datos del ticket.")
@@ -2864,11 +2906,9 @@ class FocoPanelView(discord.ui.View):
         if existing is not None:
             return await respond_ephemeral(interaction, f"❌ Ya tenés un ticket de **Foco Donor** abierto: {existing.mention}")
 
-        # Abrir modal con 4 preguntas antes de crear el canal
-        try:
-            await interaction.response.send_modal(FocoDonorModal(interaction.user))
-        except Exception:
-            return await respond_ephemeral(interaction, "❌ No pude abrir el formulario. Probá de nuevo.")
+        # Paso 1: elegir ítems por bioma; "Continuar" abre el modal del foco y crea el canal
+        await interaction.response.send_message("¿Qué querés craftear? Podés elegir varios ítems.",
+                                                view=FocoItemsView(interaction.user), ephemeral=True)
 
 # Limpieza si borran el canal manualmente (por si acaso)
 @bot.event
