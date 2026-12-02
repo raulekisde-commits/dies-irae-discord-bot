@@ -31,7 +31,7 @@ class Bot:
 class PanelMensajes(unittest.TestCase):
     """bot.py no se puede importar (arranca el bot): se ejecutan solo el borrado y la edición del panel de la CTA."""
     def setUp(self):
-        tree = ast.parse(open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read())
+        tree = ast.parse((open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "cta.py"), encoding="utf-8").read()))  # la CTA vive en cta.py
         self.ch, self.sql = Chan(), []
 
         async def no_thread(run): return True

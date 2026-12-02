@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class OpcionesDelSlot(unittest.TestCase):
     """bot.py no se puede importar (arranca el bot): se ejecutan solo las funciones de opciones del slot."""
     def setUp(self):
-        src = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
+        src = (open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "cta.py"), encoding="utf-8").read())  # la CTA vive en cta.py
         self.src = src
         db = os.path.join(tempfile.mkdtemp(), "t.db")
         c = sqlite3.connect(db)

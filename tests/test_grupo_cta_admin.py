@@ -6,8 +6,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class CtaAdminGroupTests(unittest.TestCase):
     """bot.py no se puede importar en las pruebas (arranca el bot): se revisa el código fuente."""
     def setUp(self):
-        with open(os.path.join(ROOT, "bot.py"), encoding="utf-8") as f:
-            self.src = f.read()
+        self.src = ""
+        for name in ("bot.py", "cta.py"):                 # la CTA vive en cta.py
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                self.src += f.read() + "\n"
 
     def test_subcomandos_bajo_cta_admin(self):
         self.assertIn('Group(name="cta-admin"', self.src)

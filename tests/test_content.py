@@ -15,11 +15,14 @@ ROOT = os.path.dirname(HERE)
 
 class ContentFuente(unittest.TestCase):
     def setUp(self):
-        with open(os.path.join(ROOT, "bot.py"), encoding="utf-8") as f:
-            self.src = f.read()
+        self.src = ""
+        for name in ("bot.py", "cta.py"):                 # la CTA vive en cta.py
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                self.src += f.read() + "\n"
 
     def test_comando_y_permiso(self):
-        self.assertIn('@bot.tree.command(name="content"', self.src)
+        self.assertIn('@app_commands.command(name="content"', self.src)
+        self.assertIn("bot.tree.add_command(content_command, guild=GUILD_OBJ)", self.src)
         import permisos
         self.assertEqual(permisos.CONTENT_CREATOR_ROLE_ID, 1258562816512884808)
         self.assertIn("CONTENT_CREATOR_ROLE_ID", self.src.split("from permisos import (", 1)[1].split(")", 1)[0])

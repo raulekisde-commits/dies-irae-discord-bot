@@ -505,6 +505,9 @@ class Group:
         if parent is not None:                      # como discord.py: un subgrupo cuelga de su grupo padre
             parent.commands[name] = self
 
+    def add_command(self, cmd):
+        self.commands[cmd.name] = cmd
+
     def command(self, *, name=None, description="", **kw):
         def deco(fn):
             cmd = AppCommand(fn, name or fn.__name__, description, parent=self)
@@ -625,6 +628,19 @@ class Label(Item):
         self.text, self.component, self.description = text, component, description
 
 
+class DynamicItem(Item):
+    """discord.ui.DynamicItem[Button]: botón persistente cuyo custom_id sigue una plantilla."""
+    def __class_getitem__(cls, item):
+        return cls
+
+    def __init_subclass__(cls, *, template=None, **kw):
+        super().__init_subclass__()
+        cls.template = template
+
+    def __init__(self, item=None, **kw):
+        self.item = item
+
+
 class Modal:
     def __init_subclass__(cls, *, title=None, **kw):
         super().__init_subclass__()
@@ -688,6 +704,7 @@ def install():
     ui.View, ui.Button, ui.Select, ui.RoleSelect, ui.Modal, ui.TextInput, ui.Item = View, Button, Select, RoleSelect, Modal, TextInput, Item
     ui.UserSelect, ui.ChannelSelect = UserSelect, ChannelSelect
     ui.FileUpload, ui.Label = FileUpload, Label
+    ui.DynamicItem = DynamicItem
     ui.button, ui.select = _button, _select
     d.ui = ui
     d.ChannelType = ChannelType

@@ -7,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class SlotOption(unittest.TestCase):
     """bot.py no se puede importar (arranca el bot): se ejecutan solo las funciones de la opción elegida en posiciones «A / B»."""
     def setUp(self):
-        src = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
+        src = (open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "cta.py"), encoding="utf-8").read())  # la CTA vive en cta.py
         tree = ast.parse(src)
         fd, self.db = tempfile.mkstemp(suffix=".db")
         os.close(fd)

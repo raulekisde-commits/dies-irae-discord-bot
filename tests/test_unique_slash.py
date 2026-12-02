@@ -9,7 +9,12 @@ class UniqueSlashNames(unittest.TestCase):
         for path in glob.glob(os.path.join(ROOT, "*.py")):
             base = os.path.basename(path)
             src = open(path, encoding="utf-8").read()
-            pat = r'^@bot\.tree\.command\(\s*name="([^"]+)"' if base == "bot.py" else r'^    @app_commands\.command\(\s*name="([^"]+)"'
+            if base == "bot.py":
+                pat = r'^@bot\.tree\.command\(\s*name="([^"]+)"'
+            elif base == "cta.py":                       # /cta y /content: comandos sueltos que cta.setup() agrega al árbol
+                pat = r'^@app_commands\.command\(\s*name="([^"]+)"'
+            else:
+                pat = r'^    @app_commands\.command\(\s*name="([^"]+)"'
             for m in re.finditer(pat, src, re.M):
                 seen.setdefault(m.group(1), []).append(base)
         dups = {k: v for k, v in seen.items() if len(v) > 1}
