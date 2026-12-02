@@ -16,7 +16,8 @@ import games_db
 import guildshop_db as gdb
 
 SELLER_ROLE_ID = 1562621875597615225
-COUNCIL_ROLE_ID = 1257896977220501557
+import permisos
+from permisos import COUNCIL_ROLE_ID
 NO_MENTIONS = discord.AllowedMentions.none()
 PING_ROLE = discord.AllowedMentions(roles=True, users=True, everyone=False)
 TOP_LIMIT = 25
@@ -31,15 +32,8 @@ def can_sell(member) -> bool:
     return any(getattr(r, "id", None) in (SELLER_ROLE_ID, COUNCIL_ROLE_ID) for r in getattr(member, "roles", []))
 
 
-def can_manage(member) -> bool:
-    """Armar paneles y configurar el registro: Council, propietario o Administrador."""
-    if any(getattr(r, "id", None) == COUNCIL_ROLE_ID for r in getattr(member, "roles", [])):
-        return True
-    guild = getattr(member, "guild", None)
-    if guild is not None and guild.owner_id == member.id:
-        return True
-    perms = getattr(member, "guild_permissions", None)
-    return bool(perms and perms.administrator)
+# Armar paneles y configurar el registro: Council, propietario o Administrador (regla en permisos.py).
+can_manage = permisos.is_council_or_admin
 
 
 def safe_channel_name(name: str, user_id: int) -> str:

@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from dbutil import connect, write_tx
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS member_log_channels (

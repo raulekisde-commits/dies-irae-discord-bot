@@ -12,7 +12,7 @@ from discord.ext import commands
 import casino_db as cdb
 import economy_db as eco
 import provably_fair as pf
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 

@@ -1722,7 +1722,7 @@ class EconomyCog(commands.Cog):
                                                   f"Referencia: `{ref}`\nCanal: <#{getattr(interaction.channel, 'id', 0)}>"), inline=False)
             emb.add_field(name="Qué se detectó", value="\n".join(t for _, t in fresh)[:1000], inline=False)
             emb.set_footer(text="Es un aviso para revisar a mano, no una prueba: la transferencia ya se completó y no se bloqueó.")
-            from guildshop import can_manage
+            from permisos import is_council_or_admin as can_manage
             guild = interaction.guild
             reached = 0
             for m in list(getattr(guild, "members", [])):

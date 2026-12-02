@@ -16,7 +16,7 @@ from discord.ext import commands, tasks
 
 import economy_db as eco
 import wujupon_db as wdb
-from guildshop import COUNCIL_ROLE_ID, can_manage
+from permisos import COUNCIL_ROLE_ID, is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 GOLD = 0xF1C40F

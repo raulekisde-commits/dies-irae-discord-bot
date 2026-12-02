@@ -18,12 +18,13 @@ from discord.ext import commands
 
 import coaching_db as cdb
 import roles_db as rdb
-from guildshop import COUNCIL_ROLE_ID, can_manage
+from permisos import COUNCIL_ROLE_ID, is_council_or_admin as can_manage
 
-OBSERVACION_ROLE_ID = int(os.getenv("OBSERVACION_ROLE_ID", "1559680220800360519"))
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-COACHING_ROLE_ID = int(os.getenv("COACHING_ROLE_ID", "1566691393726980167"))
-OPINOLOGO_ROLE_ID = int(os.getenv("OPINOLOGO_ROLE_ID", "1559747434651852880"))
+from permisos import OBSERVACION_ROLE_ID
+from permisos import STAFF_ROLE_ID
+from permisos import COACHING_ROLE_ID
+from permisos import OPINOLOGO_ROLE_ID
+from permisos import BOMB_ROLE_ID
 COACHING_FORUM_ID = int(os.getenv("COACHING_FORUM_ID", "1566695879656607924"))   # foro de VODs (un post por persona)
 # Roles de CTA que se pueden manejar (clave del desplegable -> (nombre, id))
 CTA_ROLES = {
@@ -33,7 +34,7 @@ CTA_ROLES = {
     "dps": ("DPS", 1260755289062248458),
     "battle_mount": ("Battle Mount", 1469369363739181087),
     "flex": ("Flex", 1558522576743964762),
-    "bomb": ("Bomb", int(os.getenv("BOMB_ROLE_ID", "1565982191945519194"))),
+    "bomb": ("Bomb", BOMB_ROLE_ID),
 }
 ROLE_CHOICES = {"observacion": ("Observación", OBSERVACION_ROLE_ID), **CTA_ROLES}
 NO_MENTIONS = discord.AllowedMentions.none()

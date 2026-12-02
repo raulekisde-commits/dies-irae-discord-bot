@@ -16,15 +16,15 @@ import guildcheck_db as gdb
 import ctautil as cu
 import encargos_db as edb
 from encargos import can_take, is_staff_or_council
-from guildshop import COUNCIL_ROLE_ID, can_manage
+from permisos import COUNCIL_ROLE_ID, is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
-OBSERVACION_ROLE_ID = int(os.getenv("OBSERVACION_ROLE_ID", "1559680220800360519"))
-COACHING_ROLE_ID = int(os.getenv("COACHING_ROLE_ID", "1566691393726980167"))
+from permisos import OBSERVACION_ROLE_ID
+from permisos import COACHING_ROLE_ID
 FORUM_CHANNEL_ID = int(os.getenv("COACHING_FORUM_ID", "1566695879656607924"))
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-OPINOLOGO_ROLE_ID = int(os.getenv("OPINOLOGO_ROLE_ID", "1559747434651852880"))
+from permisos import MIEMBRO_ROLE_ID
+from permisos import STAFF_ROLE_ID
+from permisos import OPINOLOGO_ROLE_ID
 COACHING_TASKS_CHANNEL_ID = int(os.getenv("COACHING_TASKS_CHANNEL_ID", "1566710577173102602"))     # canal donde salen las tareas de devolución
 # Coaching dividido en 4 roles: rol de juego del VOD -> (rol de coach que lo revisa, canal donde sale la tarea pendiente)
 COACH_ROLES = {
@@ -60,8 +60,7 @@ GRADE_SCALE = ("**Escala:** 1-6 · no llegó a lo esperado · **7** · cumplió 
 GRADE_HINTS = {7: "Cumplió su papel", 8: "Hizo más de lo esperado", 9: "Hizo más de lo esperado", 10: "Gameplay de core member"}
 
 
-def _roles(m) -> set:
-    return {r.id for r in getattr(m, "roles", [])}
+from permisos import role_ids as _roles
 
 
 def can_report(m) -> bool:

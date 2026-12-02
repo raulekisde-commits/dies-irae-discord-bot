@@ -25,7 +25,7 @@ import botsettings as bs
 import cores_db as odb
 from registration import can_admin_registro
 
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))
+from permisos import MIEMBRO_ROLE_ID
 GENERAL_CHANNEL_ID = int(os.getenv("GENERAL_CHANNEL_ID", "1557135745523912875"))
 bs.register("cores", "Panel de /core y /vortex", 0, "Acá llegan los reportes de /core y /vortex para que el Staff los apruebe")
 bs.register("general", "Canal general", GENERAL_CHANNEL_ID, "Acá se avisan los resultados de /core y /vortex, etiquetando a las personas")

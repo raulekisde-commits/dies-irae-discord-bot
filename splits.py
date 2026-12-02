@@ -17,7 +17,7 @@ import killboard_db as kbdb
 import os
 from names import resolve_names
 from deposits import is_council
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 SPLIT_CHANNEL_ID = 1558630638066602094
 bs.register("split", "Canal de splits", SPLIT_CHANNEL_ID, "Acá se publican los paneles de los splits y los registros de CTA cancelada")
@@ -254,8 +254,8 @@ class ReopenView(discord.ui.View):
         await self.cog.reopen_split(interaction, self.split_id)
 
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-CALLER_ROLE_ID = int(os.getenv("CALLER_ROLE_ID", "1559711827422617720"))
+from permisos import STAFF_ROLE_ID
+from permisos import CALLER_ROLE_ID
 
 
 def can_decide_late(member, split) -> bool:

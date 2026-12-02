@@ -8,7 +8,8 @@ from discord.ext import commands, tasks
 
 import deposits_db as ddb
 import economy_db as eco
-from guildshop import COUNCIL_ROLE_ID, can_manage, safe_channel_name
+from guildshop import safe_channel_name
+from permisos import COUNCIL_ROLE_ID, is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 PING = discord.AllowedMentions(roles=True, users=True, everyone=False)

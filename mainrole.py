@@ -14,13 +14,13 @@ from discord.ext import commands
 import botsettings as bs
 import ctautil as cu
 import mainrole_db as mdb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
-RECRUITER_ROLE_ID = int(os.getenv("RECRUITER_ROLE_ID", "1257896905099444354"))
-MIEMBRO_ROLE_ID = int(os.getenv("MIEMBRO_ROLE_ID", "1257896455860129822"))     # miembros de la guild (los que deberían tener main)
+from permisos import STAFF_ROLE_ID
+from permisos import RECRUITER_ROLE_ID
+from permisos import MIEMBRO_ROLE_ID     # miembros de la guild (los que deberían tener main)
 NO_MENTIONS = discord.AllowedMentions.none()
-BOMB_ROLE_ID = int(os.getenv("BOMB_ROLE_ID", str(cu.BOMB_ROLE_ID)))   # quien tiene este rol no entra al /top rolsec
+from permisos import BOMB_ROLE_ID   # quien tiene este rol no entra al /top rolsec
 
 ACCEPTED_TITLE = "POSTULACIÓN ACEPTADA"
 APPLICANT_FIELD = "👤 Postulante"

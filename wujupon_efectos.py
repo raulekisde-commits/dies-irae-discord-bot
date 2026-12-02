@@ -23,7 +23,7 @@ import stats_db
 import wujupon_cta
 import efectos_db as edb
 import wujupon_db as wdb
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
 NO_MENTIONS = discord.AllowedMentions.none()
 LUDOPATA_ROLE_ID = 1565464173096214669   # rol que se menciona al publicar un duelo especial
@@ -80,7 +80,7 @@ class TargetView(discord.ui.View):
         return True
 
 
-STAFF_ROLE_ID = int(os.getenv("STAFF_ROLE_ID", "1257896709246423083"))
+from permisos import STAFF_ROLE_ID
 
 
 def wujupon_cta_is_staff(member) -> bool:

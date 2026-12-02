@@ -250,7 +250,7 @@ class BetsCog(commands.Cog):
     @staticmethod
     def can_override(member) -> bool:
         """Council, propietario o Administrator: pueden cerrar y resolver apuestas ajenas (la cancelación sigue como estaba)."""
-        from guildshop import can_manage
+        from permisos import is_council_or_admin as can_manage
         return can_manage(member)
 
     async def can_create(self, member) -> bool:

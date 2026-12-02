@@ -23,9 +23,9 @@ from discord.ext import commands, tasks
 
 import registration_db as rdb
 from deposits import is_council
-from guildshop import can_manage
+from permisos import is_council_or_admin as can_manage
 
-STAFF_ROLE_ID = 1257896709246423083
+from permisos import STAFF_ROLE_ID
 
 
 def can_admin_registro(member) -> bool:

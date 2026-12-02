@@ -1,7 +1,9 @@
 import os
+import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
 
 
 class CombatlogPrivadoTests(unittest.TestCase):
@@ -30,7 +32,9 @@ class CombatlogPrivadoTests(unittest.TestCase):
 
 
     def test_subir_logs_requiere_rol_de_logs(self):
-        self.assertIn("LOG_UPLOADER_ROLE_ID = 1462619849221079235", self.src)
+        import permisos
+        self.assertEqual(permisos.LOG_UPLOADER_ROLE_ID, 1462619849221079235)
+        self.assertIn("can_upload_logs = permisos.can_upload_logs", self.src)
         for fn in ("async def upload(", "async def chestlog(", "async def cta_combatlog_upload(", "async def cta_chestlog_upload("):
             i = self.src.index(fn)
             self.assertIn("if not can_upload_logs(interaction.user):", self.src[i:i + 400])
