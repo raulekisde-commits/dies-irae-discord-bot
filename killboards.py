@@ -709,16 +709,17 @@ class KillboardCog(commands.Cog):
             desired = aw.compute(await self.run(cu.positions, cta_id), await self.run(cv.seconds_by_user, cta_id), cv.MIN_PRESENT_SECONDS,
                                  kb_loaded, chars, await self.run(kb.names_in_cta, cta_id), [r[0] for r in weapon_rows], skippers)
             title = run.get("title") or f"CTA {run.get('composition_name')} #{cta_id}"
-            await self.run(aw.reconcile, int(run["guild_id"]), cta_id, desired, title, self.bot.user.id)
-            if not run.get("stats_thread_id"):
-                return
-            # ---- mensaje del hilo ----
+            added, removed = await self.run(aw.reconcile, int(run["guild_id"]), cta_id, desired, title, self.bot.user.id)
             name_of = self.weapon_name or (lambda w: w)
             extra: Dict[str, Dict[int, str]] = {"weapon_mismatch": {}, "skipper": {}}
             for uid, pos, valid, seen in weapon_rows:
                 want = " / ".join(sorted((name_of(w) or w) for w in valid))
                 got = ", ".join((name_of(w) or w) for w, _n in sorted(seen.items(), key=lambda x: -x[1]))
                 extra["weapon_mismatch"][uid] = f" · {pos} · anotado: {want} · usó: {got}"
+            self._autowarn_dms(cta_id, title, added, removed, extra["weapon_mismatch"])
+            if not run.get("stats_thread_id"):
+                return
+            # ---- mensaje del hilo ----
             for n, shown in skip_names.items():
                 if n in name2id:
                     extra["skipper"][name2id[n]] = f" · {shown}"
@@ -763,6 +764,56 @@ class KillboardCog(commands.Cog):
             await asyncio.to_thread(save)
         except Exception as exc:
             print(f"CTA #{cta_id}: no pude actualizar los warnings automáticos: {exc!r}")
+
+    # ---------- MD al que recibe un warning automático ----------
+    AUTOWARN_DM_KINDS = ("kb_missing", "weapon_mismatch")
+    AUTOWARN_DM_DELAY = 600          # seg: da tiempo a cargar todos los killboards antes de avisar
+
+    def _autowarn_dms(self, cta_id: int, title: str, added, removed, weapon_detail: Dict[int, str]):
+        """Programa el MD de los warnings nuevos (con demora) y avisa si se quitó uno ya avisado. No bloquea."""
+        pending = self.__dict__.setdefault("_autowarn_dm_pending", set())
+        for kind, uid in added:
+            key = (cta_id, kind, int(uid))
+            if kind in self.AUTOWARN_DM_KINDS and key not in pending:
+                pending.add(key)
+                asyncio.create_task(self._autowarn_dm_later(key, title, weapon_detail.get(int(uid), "")))
+        for kind, uid in removed:
+            if kind in self.AUTOWARN_DM_KINDS:
+                asyncio.create_task(self._autowarn_dm_removed(cta_id, kind, int(uid), title))
+
+    async def _send_dm(self, user_id: int, text: str) -> bool:
+        try:
+            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            await user.send(text, allowed_mentions=NO_MENTIONS)
+            return True
+        except discord.HTTPException:           # MD cerrados o usuario inexistente: el warning queda igual
+            return False
+
+    async def _autowarn_dm_later(self, key, title: str, detail: str):
+        cta_id, kind, uid = key
+        try:
+            await asyncio.sleep(self.AUTOWARN_DM_DELAY)
+            if uid not in ((await self.run(aw.current, cta_id)).get(kind) or []):
+                return                           # se quitó antes de avisar
+            if not await self.run(aw.mark_dm, cta_id, kind, uid):
+                return                           # ya se le avisó
+            text = (f"⚠️ Recibiste un **warning automático** en **{discord.utils.escape_markdown(title)}**: "
+                    f"{aw.reason(kind, title).rsplit(': ', 1)[-1]}{detail}.\n"
+                    "Si creés que es un error, hablá con el Staff.")
+            if not await self._send_dm(uid, text):
+                await self.run(aw.unmark_dm, cta_id, kind, uid)
+        except Exception as exc:
+            print(f"CTA #{cta_id}: no pude avisar por MD el warning de {uid}: {exc!r}")
+        finally:
+            self.__dict__.get("_autowarn_dm_pending", set()).discard(key)
+
+    async def _autowarn_dm_removed(self, cta_id: int, kind: str, uid: int, title: str):
+        try:
+            if await self.run(aw.unmark_dm, cta_id, kind, uid):
+                await self._send_dm(uid, f"✅ Se te quitó el warning automático de **{discord.utils.escape_markdown(title)}** "
+                                         f"({aw.reason(kind, title).rsplit(': ', 1)[-1]}).")
+        except Exception as exc:
+            print(f"CTA #{cta_id}: no pude avisar por MD que se quitó el warning de {uid}: {exc!r}")
 
     async def refresh_stats_panel(self, cta_id: int):
         """Actualiza el check «Killboard» del panel de stats de la CTA."""
@@ -953,6 +1004,50 @@ class KillboardCog(commands.Cog):
         if games is None:
             return await _say(interaction, "❌ El módulo de juegos no está cargado.")
         await games.winrate_slash(interaction, usuario)
+
+    def _weapon_labels(self, db_path: str, guild_id: int) -> Dict[str, tuple]:
+        """{arma: (nombre en inglés, nombre en español, killboards)} de las armas que aparecen en killboards cargados."""
+        import armas_roles as ar
+        used = kb.weapons_used(db_path)
+        rules = {r["weapon_id"]: r for r in ar.list_rules(db_path, guild_id)}
+        return {w: ((rules[w]["name_en"], rules[w]["name_es"]) if w in rules else (w, w)) + (n,) for w, n in used.items()}
+
+    async def _arma_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+        try:
+            labels = await self.run(self._weapon_labels, interaction.guild_id or 0)
+        except Exception:
+            traceback.print_exc()
+            return []
+        t = (current or "").strip().casefold()
+        hits = [(w, en, es, n) for w, (en, es, n) in labels.items()
+                if not t or t in w.casefold() or t in en.casefold() or t in es.casefold()]
+        hits.sort(key=lambda h: (-h[3], h[1].casefold()))
+        return [app_commands.Choice(name=(f"{en} · {es}" if es != en else en)[:100], value=w) for w, en, es, _n in hits[:25]]
+
+    @stats_g.command(name="arma", description="Los que más jugaron un arma en los killboards cargados")
+    @app_commands.describe(arma="Arma (escribí parte del nombre, en inglés o español)")
+    @app_commands.autocomplete(arma=_arma_autocomplete)
+    async def stats_arma(self, interaction: discord.Interaction, arma: str):
+        if await self._stats_blocked(interaction):
+            return
+        if not await self._allowed(interaction, "stats"):
+            return
+        if self._cooldown(interaction.user.id, "stats", STATS_COOLDOWN):
+            return await _say(interaction, "⏳ Esperá unos segundos antes de volver a usar /stats.")
+        labels = await self.run(self._weapon_labels, interaction.guild_id or 0)
+        t = (arma or "").strip().casefold()
+        weapon = next((w for w, (en, es, _n) in labels.items() if t in (w.casefold(), en.casefold(), es.casefold())), None)
+        if weapon is None:
+            return await _say(interaction, f"❌ No encontré **{discord.utils.escape_markdown(arma)}** en los killboards cargados. Elegila de la lista.")
+        en, es, _n = labels[weapon]
+        rows = await self.run(kb.weapon_top, weapon, 10)
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = [f"{medals.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** — {battles} killboard{'s' if battles != 1 else ''}"
+                 for i, (name, battles, _uses) in enumerate(rows, start=1)]
+        title = f"⚔️ Top {en}" + (f" ({es})" if es != en else "")
+        emb = discord.Embed(title=f"{title} · {GUILD_NAME}", description="\n".join(lines) or "Nadie la usó todavía.", color=discord.Color.gold())
+        emb.set_footer(text="Killboards cargados por el staff en los que aparece con esa arma en mano principal")
+        await interaction.response.send_message(embed=emb, allowed_mentions=NO_MENTIONS)
 
     @stats_g.command(name="jugador", description="Estadísticas de un jugador (si no indicás a nadie, las tuyas)")
     @app_commands.describe(usuario="Jugador (por defecto, vos)")

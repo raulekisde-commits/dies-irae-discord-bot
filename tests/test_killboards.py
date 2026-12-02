@@ -1,4 +1,4 @@
-import os, sys, unittest
+import asyncio, os, sys, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(HERE))
 from test_give_deposits import DiscordBase, run, GUILD_ID  # noqa: E402
@@ -326,3 +326,47 @@ class PanelYTareaTests(KBBase):
         i = self.load(self.stf, "1473088480", channel=self.thread)              # p. ej. la primera vez falló cerrar la tarea
         self.assertIn("ya estaba cargado en esta CTA", i.text)
         self.assertEqual(edb.find_by_source(self.db, "cta:5:killboard").status, "done")
+
+
+class AutowarnDMTests(KBBase):
+    """MD al que recibe un warning automático (kb_missing / weapon_mismatch): con demora, sin duplicar y aviso si se quita."""
+    def setUp(self):
+        super().setUp()
+        import cta_autowarn as aw
+        self.aw = aw
+        self.cog.AUTOWARN_DM_DELAY = 0
+        self.dms = []
+
+        async def send(uid, text):
+            self.dms.append((uid, text))
+            return True
+        self.cog._send_dm = send
+
+    def warn(self, desired):
+        return run(asyncio.to_thread(self.aw.reconcile, self.db, GUILD_ID, 5, desired, "CTA X", 1))
+
+    def flush(self, added, removed, detail=None):
+        async def go():
+            self.cog._autowarn_dms(5, "CTA X", added, removed, detail or {})
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+        run(go())
+
+    def test_avisa_una_vez_y_avisa_si_se_quita(self):
+        added, removed = self.warn({"kb_missing": {101}, "weapon_mismatch": {102}, "voice_missing": {103}})
+        self.flush(added, removed, {102: " · P1-1 · anotado: Holy Staff · usó: Fire Staff"})
+        self.assertEqual(sorted(u for u, _t in self.dms), [101, 102])            # voice_missing no manda MD
+        self.assertIn("no aparece en el killboard", dict(self.dms)[101])
+        self.assertIn("usó: Fire Staff", dict(self.dms)[102])
+        self.flush(*self.warn({"kb_missing": {101}, "weapon_mismatch": {102}}))   # recálculo sin cambios: nada nuevo
+        self.assertEqual(len(self.dms), 2)
+        self.flush(*self.warn({"weapon_mismatch": {102}}))                        # se cargó otro killboard: se quita
+        self.assertEqual(len(self.dms), 3)
+        self.assertEqual(self.dms[-1][0], 101)
+        self.assertIn("Se te quitó", self.dms[-1][1])
+
+    def test_no_avisa_si_se_quito_antes_del_md(self):
+        added, _ = self.warn({"kb_missing": {101}})
+        self.warn({})                                                             # se quitó durante la demora
+        self.flush(added, [])
+        self.assertEqual(self.dms, [])

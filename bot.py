@@ -4119,10 +4119,14 @@ def cta_db_init():
         # Migración aditiva: ids de los mensajes del tablero en el hilo de cada CTA.
         db_ensure_column(conn, "cta_runs", "board_message_ids_json", "TEXT NOT NULL DEFAULT '[]'")
         db_ensure_column(conn, "cta_runs", "panel_extra_ids_json", "TEXT NOT NULL DEFAULT '[]'")
+        # /cta nuevas: primer mensaje del panel (solo lista). message_id pasa a ser el 2.º, con botones e hilo. NULL = CTA vieja.
+        db_ensure_column(conn, "cta_runs", "panel_head_id", "INTEGER")
         db_ensure_column(conn, "cta_compositions", "builds_url", "TEXT")
         db_ensure_column(conn, "cta_compositions", "legacy_first", "INTEGER NOT NULL DEFAULT 0")
         # Rol creado al cerrar la CTA: NULL = pendiente, -1 = en proceso, 0 = no se pudo, otro = id del rol.
         db_ensure_column(conn, "cta_runs", "role_id", "INTEGER")
+        # Posición con varias opciones («GALATINAS / Spiked off cd»): cuál eligió el anotado (NULL = sin elegir).
+        db_ensure_column(conn, "cta_signups", "chosen_option", "TEXT")
         # Composiciones «track»: al cerrar la inscripción generan un split (/split) en vez de crear un rol.
         db_ensure_column(conn, "cta_compositions", "track", "INTEGER NOT NULL DEFAULT 0")
         db_ensure_column(conn, "cta_compositions", "ava", "INTEGER NOT NULL DEFAULT 0")     # 1 = el split de esta composición es un split-ava
@@ -4530,7 +4534,7 @@ def cta_try_signup(run_id: int, user_id: int, slot_key: str):
         if existing:
             if existing[1] is not None:
                 return ("locked", existing[0])
-            conn.execute("UPDATE cta_signups SET slot_key=?, signed_at=? WHERE cta_id=? AND user_id=?",
+            conn.execute("UPDATE cta_signups SET slot_key=?, signed_at=?, chosen_option=NULL WHERE cta_id=? AND user_id=?",
                          (slot_key, cta_now_iso(), run_id, user_id))
             return ("moved", existing[0])
         conn.execute("INSERT INTO cta_signups(cta_id,slot_key,user_id,signed_at) VALUES (?,?,?,?)",
@@ -4581,7 +4585,7 @@ def cta_staff_assign(run_id: int, target_id: int, slot_key: str, actor_id: int):
         if occupant:
             return ("occupied", int(occupant[0]))
         if existing:
-            conn.execute("UPDATE cta_signups SET slot_key=?, assigned_by=?, signed_at=? WHERE cta_id=? AND user_id=?",
+            conn.execute("UPDATE cta_signups SET slot_key=?, assigned_by=?, signed_at=?, chosen_option=NULL WHERE cta_id=? AND user_id=?",
                          (slot_key, actor_id, cta_now_iso(), run_id, target_id))
             return ("moved", existing[0])
         conn.execute("INSERT INTO cta_signups(cta_id,slot_key,user_id,assigned_by,signed_at) VALUES (?,?,?,?,?)",
@@ -4610,7 +4614,8 @@ def cta_slot_restricted(slot: dict) -> bool:
     return cu.required_role(slot.get("role_ids")) is not None
 
 
-def cta_party_specs(slots, assigned: Optional[dict] = None, show_roles: bool = False, color=None, locks: bool = True) -> list:
+def cta_party_specs(slots, assigned: Optional[dict] = None, show_roles: bool = False, color=None, locks: bool = True,
+                    choices: Optional[dict] = None) -> list:
     """Genera una lista de 'specs' (título + descripción) por party, con numeración global.
 
     Si `assigned` es un dict slot_key -> user_id se muestra quién ocupa cada posición."""
@@ -4631,7 +4636,9 @@ def cta_party_specs(slots, assigned: Optional[dict] = None, show_roles: bool = F
             if assigned is not None:
                 uid = assigned.get(cta_slot_key(s))
                 who = f"<@{uid}>" if uid else "*libre*"
-                lines.append(f"**{n}.** {cta_slot_label(s)} — {who}{mark}")
+                pick = (choices or {}).get(cta_slot_key(s)) if uid else None      # opción elegida en una posición con varias
+                label = cta_slot_label(dict(s, role_name=pick)) if pick else cta_slot_label(s)
+                lines.append(f"**{n}.** {label} — {who}{mark}")
             else:
                 lines.append(f"**{n}.** {cta_slot_label(s)}{mark}{extra}")
         label = f"PARTY {party_no} · posiciones {first}–{last}" if first != last else f"PARTY {party_no} · posición {first}"
@@ -4685,6 +4692,57 @@ def cta_run_context(run: dict):
     return snapshot, assigned
 
 
+def cta_signup_choices(run_id: int) -> dict:
+    """{slot_key: opción elegida} de los anotados en posiciones con varias opciones."""
+    return {r["slot_key"]: r["chosen_option"] for r in db_fetchall(
+        "SELECT slot_key, chosen_option FROM cta_signups WHERE cta_id=? AND chosen_option IS NOT NULL", (run_id,))}
+
+
+def cta_set_signup_option(run_id: int, user_id: int, slot_key: str, option: str) -> bool:
+    """Guarda qué opción eligió; False si ya no está anotado en esa posición."""
+    with db_immediate() as conn:
+        cur = conn.execute("UPDATE cta_signups SET chosen_option=? WHERE cta_id=? AND user_id=? AND slot_key=?",
+                           (option, run_id, user_id, slot_key))
+        return cur.rowcount > 0
+
+
+class CTASlotOptionChoiceView(discord.ui.View):
+    """Botones para que quien se anotó en una posición con varias opciones elija cuál juega. Solo los puede usar esa persona."""
+    def __init__(self, run_id: int, user_id: int, slot_key: str, number: int, options: list):
+        super().__init__(timeout=600)
+        self.run_id, self.user_id, self.slot_key, self.number = run_id, user_id, slot_key, number
+        for opt in options[:25]:
+            b = discord.ui.Button(label=opt[:80], style=discord.ButtonStyle.secondary)
+            b.callback = self._make_cb(opt)
+            self.add_item(b)
+
+    def _make_cb(self, option: str):
+        async def cb(interaction: discord.Interaction):
+            if interaction.user.id != self.user_id:
+                return await interaction.response.send_message("Esta elección no es para vos.", ephemeral=True)
+            ok = await asyncio.to_thread(cta_set_signup_option, self.run_id, self.user_id, self.slot_key, option)
+            self.stop()
+            text = (f"✅ <@{self.user_id}> juega la posición {self.number} como **{discord.utils.escape_markdown(option)}**." if ok
+                    else f"Ya no estás anotado en la posición {self.number}.")
+            await interaction.response.edit_message(content=text, view=None, allowed_mentions=CTA_NO_PINGS)
+            if ok:
+                cta_request_board_refresh(self.run_id)
+        return cb
+
+
+async def cta_ask_slot_option(message, run_id: int, member, slot: dict, number: int):
+    """Si la posición tiene 2 o más opciones («A / B»), pregunta en el hilo cuál juega; se borra sola si no responde."""
+    options = cta_name_parts(slot.get("role_name"))
+    if len(options) < 2:
+        return
+    try:
+        await message.channel.send(f"🔀 {member.mention}, la posición {number} tiene varias opciones: ¿cuál jugás?",
+                                   view=CTASlotOptionChoiceView(run_id, member.id, cta_slot_key(slot), number, options),
+                                   delete_after=600, allowed_mentions=discord.AllowedMentions(users=[member]))
+    except discord.HTTPException as exc:
+        print(f"CTA #{run_id}: no pude preguntar la opción de {member.id}: {exc!r}")
+
+
 def cta_board_specs(run: dict) -> list:
     """Embeds del panel principal: encabezado (estado + contador de anotados) y una tarjeta por party."""
     snapshot, assigned = cta_run_context(run)
@@ -4715,7 +4773,8 @@ def cta_board_specs(run: dict) -> list:
     count_line = f"👥 **Anotados: {occupied}/{total}**" if not extras else f"👥 **Anotados: {occupied + len(bombs) + len(cls)}** · posiciones {occupied}/{total}{extras}"
     header = {"title": f"⚔️ SMOGG · {cta_run_title(run)} · {run['composition_name']}",
               "description": f"{status}\n{count_line}{builds_line}{legacy_line}", "color": color}
-    specs = [header] + cta_party_specs(snapshot["slots"], assigned=assigned, color=color, locks=run.get("kind") != "content")
+    specs = [header] + cta_party_specs(snapshot["slots"], assigned=assigned, color=color, locks=run.get("kind") != "content",
+                                       choices=cta_signup_choices(int(run["id"])))
     if bombs:                                         # aparte, solo para mostrar: cuentan como anotados pero no ocupan posición
         specs += cta_bomb_group_specs(int(run["guild_id"]), bombs, cu.bomb_choices(DB_PATH, int(run["id"])))
     if cls:                                           # Combat Looters: también aparte, van al split como looters
@@ -4852,12 +4911,13 @@ async def cta_refresh_board(run_id: int):
         channel = (guild.get_channel(int(run["channel_id"])) if guild else None) or bot.get_channel(int(run["channel_id"]))
         if channel is None:
             return
-        groups = cta_panel_groups(run)[1:]           # el primer grupo va en el panel principal
+        fixed = 2 if run.get("panel_head_id") else 1    # grupos que van en cabecera + mensaje con botones (o solo el panel)
+        groups = cta_panel_groups(run)[fixed:]
         try:                                         # CTA nuevas: siempre hay mensajes reservados (vacíos si no hacen falta)
             reserve = int(json.loads(run.get("snapshot_json") or "{}").get("reserve_msgs") or 0)
         except Exception:
             reserve = 0
-        groups = groups + [None] * max(0, reserve - 1 - len(groups))
+        groups = groups + [None] * max(0, reserve - fixed - len(groups))
         try:
             ids = [int(x) for x in json.loads(run.get("panel_extra_ids_json") or "[]")]
         except Exception:
@@ -4878,6 +4938,8 @@ async def cta_refresh_board(run_id: int):
                     msg_id = ids[i]
                 except discord.NotFound:
                     msg_id = None
+            if msg_id is None and run.get("final_state") is not None:
+                continue                             # CTA terminada o cancelada: no se vuelven a publicar mensajes borrados
             if msg_id is None:
                 sent = (await channel.send(CTA_EMPTY_MSG, allowed_mentions=CTA_NO_PINGS) if embeds is None
                         else await channel.send(embeds=embeds, allowed_mentions=CTA_NO_PINGS))
@@ -4910,13 +4972,25 @@ async def cta_refresh_panel(bot_obj, run_id: int):
             return
     thread_url = f"https://discord.com/channels/{run['guild_id']}/{run['thread_id']}" if run.get("thread_id") else None
     mid = int(run["message_id"])
-    embeds = cta_panel_groups(run)[0]
+    groups = cta_panel_groups(run)
+    head = int(run["panel_head_id"]) if run.get("panel_head_id") else None
+    if head:                                      # 1.er mensaje: solo lista · 2.º (message_id): resto de la lista + botones + hilo
+        head_embeds, embeds = groups[0], (groups[1] if len(groups) > 1 else [])
+        head_sig = cta_board_signature(head_embeds)
+        if cta_board_sent.get(head) != head_sig:
+            try:
+                await channel.get_partial_message(head).edit(embeds=head_embeds, allowed_mentions=CTA_NO_PINGS)
+                cta_board_sent[head] = head_sig
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                print(f"CTA #{run_id}: no se pudo actualizar el primer mensaje del panel: {exc}")
+    else:
+        embeds = groups[0]
     closed, final = run["status"] != "open", run.get("final_state") is not None
     sig = cta_board_signature(embeds, closed, final, thread_url)
     if cta_board_sent.get(mid) == sig:            # sin cambios: no gastar una edición
         return
     try:
-        await channel.get_partial_message(mid).edit(embeds=embeds,
+        await channel.get_partial_message(mid).edit(content=None if embeds else CTA_EMPTY_MSG, embeds=embeds,
                        view=CTAPanelView(run_id=int(run_id), closed=closed, thread_url=thread_url, final=final),
                        allowed_mentions=CTA_NO_PINGS)
         cta_board_sent[mid] = sig
@@ -5749,18 +5823,32 @@ async def cta_delete_thread(run: dict) -> bool:
 
 
 async def cta_delete_message(run: dict) -> bool:
-    """Borra solo el mensaje de la CTA del canal (su hilo de inscripción se va con él). No toca el split ni las stats."""
+    """Borra los mensajes del panel de la CTA del canal (principal, primer mensaje y continuaciones) y su hilo de inscripción.
+    No toca el split ni las stats."""
     try:
         ch = bot.get_channel(int(run["channel_id"])) or await bot.fetch_channel(int(run["channel_id"]))
         await cta_delete_thread(run)
-        msg = await ch.fetch_message(int(run["message_id"]))
-        await msg.delete()
-        return True
-    except discord.NotFound:
-        return True
     except Exception as exc:
         print(f"CTA #{run['id']}: no pude borrar el mensaje: {exc!r}")
         return False
+    try:
+        extra = [int(x) for x in json.loads(run.get("panel_extra_ids_json") or "[]")]
+    except Exception:
+        extra = []
+    ok = True
+    for mid in [run.get("panel_head_id"), run.get("message_id")] + extra:
+        if not mid:
+            continue
+        cta_board_sent.pop(int(mid), None)
+        try:
+            await ch.get_partial_message(int(mid)).delete()
+        except discord.NotFound:
+            pass
+        except Exception as exc:
+            print(f"CTA #{run['id']}: no pude borrar el mensaje {mid}: {exc!r}")
+            ok = False
+    db_execute("UPDATE cta_runs SET panel_extra_ids_json='[]' WHERE id=?", (int(run["id"]),))
+    return ok
 
 
 async def cta_ask_final(interaction: discord.Interaction, run_id: Optional[int], state: str):
@@ -6582,11 +6670,13 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
         cta_request_board_refresh(run_id)
         await cta_reply_short(message, f"Pasaste de la posición {old_no} a la {number} · {role_label}.", 10)
         await cta_flex_notice(message, run, member, slot)
+        await cta_ask_slot_option(message, run_id, member, slot, number)
     else:
         cta_audit(int(run["guild_id"]), member.id, "signup", run_id, cta_slot_key(slot))
         cta_request_board_refresh(run_id)
         await cta_ack_ok(message, f"Quedaste anotado en la posición {number} · {role_label}.")
         await cta_flex_notice(message, run, member, slot)
+        await cta_ask_slot_option(message, run_id, member, slot, number)
     return True
 
 
@@ -8031,10 +8121,19 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
         run_id = cur.lastrowid
         conn.commit()
     run = cta_run_get(run_id)
-    message = None
+    message = head = None
     try:
-        message = await channel.send(content="@everyone @here" if scheduled else None, embeds=cta_panel_groups(run)[0], view=CTAPanelView(run_id=run_id),
-                                     allowed_mentions=discord.AllowedMentions(everyone=True) if scheduled else CTA_NO_PINGS)
+        groups = cta_panel_groups(run)
+        pings = discord.AllowedMentions(everyone=True) if scheduled else CTA_NO_PINGS
+        if snapshot["reserve_msgs"] >= 2:          # /cta: 1.er mensaje solo lista; botones e hilo en el 2.º (debajo de toda la lista)
+            head = await channel.send(content="@everyone @here" if scheduled else None, embeds=groups[0], allowed_mentions=pings)
+            db_execute("UPDATE cta_runs SET panel_head_id=? WHERE id=?", (head.id, run_id))
+            rest = groups[1] if len(groups) > 1 else []
+            message = await channel.send(content=None if rest else CTA_EMPTY_MSG, embeds=rest, view=CTAPanelView(run_id=run_id),
+                                         allowed_mentions=CTA_NO_PINGS)
+        else:
+            message = await channel.send(content="@everyone @here" if scheduled else None, embeds=groups[0], view=CTAPanelView(run_id=run_id),
+                                         allowed_mentions=pings)
         db_execute("UPDATE cta_runs SET message_id=? WHERE id=?", (message.id, run_id))
         thread = await message.create_thread(name=title[:100], auto_archive_duration=1440)
         db_execute("UPDATE cta_runs SET thread_id=? WHERE id=?", (thread.id, run_id))
@@ -8048,9 +8147,11 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
     except Exception as exc:
         print(f"Error publicando CTA #{run_id}: {exc}")
         db_execute("UPDATE cta_runs SET status='error' WHERE id=?", (run_id,))
-        if message is not None:
+        if message is not None or head is not None:
             try:
-                await message.edit(content="❌ No pude terminar de crear esta CTA.", embed=None, view=None)
+                await (head or message).edit(content="❌ No pude terminar de crear esta CTA.", embeds=[], view=None)
+                if head is not None and message is not None:
+                    await message.delete()
             except Exception:
                 pass
         return None, ("❌ No pude crear la CTA. Revisá que el bot tenga los permisos «Crear hilos públicos», "

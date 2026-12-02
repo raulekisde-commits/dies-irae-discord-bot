@@ -293,13 +293,13 @@ class RegistrationDiscordTests(DiscordBase):
         self.assertIn("Solo el Council", i.text)
         i = self.inter(self.admin)
         run(self.cog.canal_miembros(i, vc, False))
-        self.assertEqual(vc.name, "Smogg 3/300")
+        self.assertEqual(vc.name, "🛡️ Smogg 3/300")
         members.append({"Id": "i9", "Name": "P9", "GuildName": "Smogg"})
         run(self.cog.refresh_roster())
-        self.assertEqual(run(self.cog.update_member_count_channel()), "Smogg 4/300")
-        self.assertEqual(vc.name, "Smogg 4/300")
+        self.assertEqual(run(self.cog.update_member_count_channel()), "🛡️ Smogg 4/300")
+        self.assertEqual(vc.name, "🛡️ Smogg 4/300")
         run(self.cog.update_member_count_channel())                              # sin cambios: no se vuelve a editar
-        self.assertEqual(vc.edits, ["Smogg 3/300", "Smogg 4/300"])
+        self.assertEqual(vc.edits, ["🛡️ Smogg 3/300", "🛡️ Smogg 4/300"])
         i = self.inter(self.admin)
         run(self.cog.canal_miembros(i, None, True))
         self.assertIsNone(run(self.cog.update_member_count_channel()))
@@ -327,11 +327,11 @@ class RegistrationDiscordTests(DiscordBase):
             self.bot.channels[ch.id] = ch
         run(self.cog.canal_miembros(self.inter(self.admin), vc, False))
         run(self.cog.canal_miembros(self.inter(self.admin), vs, False, "smogged"))
-        self.assertEqual((vc.name, vs.name), ("Smogg 3/300", "Smogged 2/300"))
+        self.assertEqual((vc.name, vs.name), ("🛡️ Smogg 3/300", "🛡️ Smogged 2/300"))
         sister.append({"Id": "s9", "Name": "S9", "GuildName": "Smogged"})
         run(self.cog.refresh_roster())
-        self.assertEqual(run(self.cog.update_member_count_channel()), "Smogg 3/300")
-        self.assertEqual((vc.name, vs.name), ("Smogg 3/300", "Smogged 3/300"))
+        self.assertEqual(run(self.cog.update_member_count_channel()), "🛡️ Smogg 3/300")
+        self.assertEqual((vc.name, vs.name), ("🛡️ Smogg 3/300", "🛡️ Smogged 3/300"))
         i = self.inter(self.admin)
         run(self.cog.canal_miembros(i, vs, False, "OtraGuild"))
         self.assertIn("No conozco la guild", i.text)
@@ -339,7 +339,7 @@ class RegistrationDiscordTests(DiscordBase):
         sister.append({"Id": "s8", "Name": "S8", "GuildName": "Smogged"})
         run(self.cog.refresh_roster())
         run(self.cog.update_member_count_channel())
-        self.assertEqual((vc.name, vs.name), ("Smogg 3/300", "Smogged 3/300"))
+        self.assertEqual((vc.name, vs.name), ("🛡️ Smogg 3/300", "🛡️ Smogged 3/300"))
 
     def test_roster_survives_a_restart(self):
         self.cog.albion_guild_id = "GID"

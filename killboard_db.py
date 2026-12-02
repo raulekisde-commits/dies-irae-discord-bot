@@ -483,6 +483,30 @@ def weapons_of_cta(db_path: str, cta_id: int) -> Dict[str, Dict[str, int]]:
         conn.close()
 
 
+def weapons_used(db_path: str) -> Dict[str, int]:
+    """{arma: en cuántos killboards aparece} de todas las armas registradas (para el autocompletado de /stats arma)."""
+    conn = connect(db_path)
+    try:
+        return {r["weapon"]: int(r["n"]) for r in conn.execute(
+            "SELECT weapon, COUNT(DISTINCT battle_id) AS n FROM kb_weapons GROUP BY weapon")}
+    finally:
+        conn.close()
+
+
+def weapon_top(db_path: str, weapon: str, size: int = 10) -> List[Tuple[str, int, int]]:
+    """[(nombre, killboards con esa arma, eventos con esa arma)] de los que más jugaron un arma, de mayor a menor."""
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT w.name_norm, COALESCE(MAX(p.name), w.name_norm) AS name, COUNT(DISTINCT w.battle_id) AS battles, SUM(w.uses) AS uses "
+            "FROM kb_weapons w LEFT JOIN kb_players p ON p.battle_id=w.battle_id AND p.name_norm=w.name_norm "
+            "WHERE w.weapon=? GROUP BY w.name_norm ORDER BY battles DESC, uses DESC, name COLLATE NOCASE LIMIT ?",
+            (weapon, int(size))).fetchall()
+        return [(r["name"], int(r["battles"]), int(r["uses"] or 0)) for r in rows]
+    finally:
+        conn.close()
+
+
 def skips_of_cta(db_path: str, cta_id: int) -> List[str]:
     conn = connect(db_path)
     try:

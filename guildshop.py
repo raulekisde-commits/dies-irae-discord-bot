@@ -453,6 +453,11 @@ class GuildShopCog(commands.Cog):
                                  guild: Optional[str] = None):
         await self._canal_delegate(interaction, "RegistrationCog", "canal_miembros", "registro", canal, desactivar, guild)
 
+    @canal.command(name="discord", description="(Council) Canal de voz que muestra 'Miembros: N / Discord: M' (rol Miembro / total del servidor)")
+    @app_commands.describe(canal="Canal de voz a renombrar", desactivar="Dejar de actualizar el nombre")
+    async def canal_discord_cmd(self, interaction: discord.Interaction, canal: Optional[discord.VoiceChannel] = None, desactivar: bool = False):
+        await self._canal_delegate(interaction, "RegistrationCog", "canal_discord", "registro", canal, desactivar)
+
     @canal_miembros_cmd.autocomplete("guild")
     async def _canal_miembros_guild_ac(self, interaction: discord.Interaction, current: str):
         reg = self.bot.get_cog("RegistrationCog")
