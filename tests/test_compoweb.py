@@ -380,3 +380,17 @@ class TestSmoggConfig(unittest.TestCase):
             self.assertEqual(cw.smogg_config(), ("https://efgh.supabase.co", "sb_publishable_env"))
         finally:
             os.environ.pop("SMOGG_SUPABASE_URL"); os.environ.pop("SMOGG_SUPABASE_KEY")
+
+
+class TestMonturaSinTier(unittest.TestCase):
+    """Las monturas de batalla de temporada (UNIQUE_MOUNT_…) se dibujan con su id tal cual, sin tier."""
+
+    def test_item_type(self):
+        self.assertEqual(cw.item_type({"itemId": "UNIQUE_MOUNT_BEHEMOTH_GOLD", "tier": "T8"}), "UNIQUE_MOUNT_BEHEMOTH_GOLD")
+        self.assertEqual(cw.item_type({"itemId": "MOUNT_MAMMOTH_BATTLE", "tier": "T8", "enchantment": 1}), "T8_MOUNT_MAMMOTH_BATTLE@1")
+        self.assertEqual(cw.item_type({"itemId": "MEAL_STEW__T8", "enchantment": 2}), "T8_MEAL_STEW@2")
+
+    def test_buildcard_to_type(self):
+        import buildcard
+        self.assertEqual(buildcard.to_type({"itemId": "UNIQUE_MOUNT_ENT_SILVER"}), "UNIQUE_MOUNT_ENT_SILVER")
+        self.assertEqual(buildcard.to_type({"itemId": "2H_CLAYMORE", "tier": "T7", "enchantment": 1}), "T7_2H_CLAYMORE@1")

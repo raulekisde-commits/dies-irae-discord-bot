@@ -82,6 +82,8 @@ def to_type(it: dict) -> str:
     """itemId de AlbionZvZ -> id del render de Albion (T8_MAIN_MACE, T7_MEAL_X@2)."""
     import re
     iid = it.get("itemId") or ""
+    if iid.startswith("UNIQUE_"):                            # monturas de batalla de temporada: no llevan tier
+        return iid
     tier = (it.get("tier") or "").upper()
     m = re.match(r"^(.*)__T(\d)$", iid)
     if m:
