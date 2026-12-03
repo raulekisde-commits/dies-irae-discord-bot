@@ -513,7 +513,14 @@ bs.register("foco_log", "Log de Foco Donor", FOCO_LOG_CHANNEL_ID, "Donaciones de
 
 FOCO_TOPIC_PREFIX = "FOCO_DONOR"
 FOCO_PANEL_DESC = (
-    "Presioná el botón para donar foco a la guild.\n\n"
+    "¿Te sobra foco? Donalo a la guild para que los Crafters lo usen en el equipo de las CTAs.\n\n"
+    "**Cómo funciona:**\n"
+    "1️⃣ Presioná **💠 Abrir Foco Donor**.\n"
+    "2️⃣ Elegí qué querés que se craftee con tu foco. Hay un menú por bioma "
+    "(Thetford, Lymhurst, Bridgewatch, Martlock y Fort Sterling) y podés elegir ítems de varios.\n"
+    "3️⃣ Presioná **Continuar** y escribí cuánto foco donás (ej: 30000 o 30k).\n"
+    "4️⃣ Se abre un ticket privado y se etiqueta al rol **Crafter** de cada bioma que elegiste.\n"
+    "5️⃣ Un Staff revisa la donación y la aprueba o rechaza.\n\n"
     "🎰 **Por cada donación aprobada recibís tiradas del Wujupón: 1 con baja spec, 3 con spec.**"
 )
 # Bioma (ciudad) -> (rol Crafter que se etiqueta, ítems que se craftean ahí)
@@ -2568,43 +2575,37 @@ class RecruitTicketView(discord.ui.View):
 
 
 # ================== FOCO DONOR SYSTEM ==================
-def _foco_select_groups() -> List[List[str]]:
-    """Agrupa biomas en selects de hasta 10 ítems (Discord: máx. 25 opciones por select, 5 filas por mensaje)."""
-    groups, cur, n = [], [], 0
-    for biome, (_r, items) in FOCO_BIOMES.items():
-        if cur and n + len(items) > 10:
-            groups.append(cur)
-            cur, n = [], 0
-        cur.append(biome)
-        n += len(items)
-    if cur:
-        groups.append(cur)
-    return groups
-
-
 class FocoItemSelect(discord.ui.Select):
-    def __init__(self, biomes: List[str]):
-        options = [discord.SelectOption(label=item, value=item, description=biome)
-                   for biome in biomes for item in FOCO_BIOMES[biome][1]]
-        super().__init__(placeholder=" / ".join(biomes), min_values=0, max_values=len(options), options=options)
+    """Un menú por bioma con sus ítems."""
+    def __init__(self, owner: "FocoItemsView", biome: str):
+        self.owner, self.biome = owner, biome
+        options = [discord.SelectOption(label=item, value=item) for item in FOCO_BIOMES[biome][1]]
+        super().__init__(placeholder=f"{biome}: elegí ítems", min_values=0, max_values=len(options), options=options)
 
     async def callback(self, interaction: discord.Interaction):
-        self.view.chosen[self.placeholder] = list(self.values)
+        self.owner.chosen[self.biome] = list(self.values)
         await interaction.response.defer()
 
 
-class FocoItemsView(discord.ui.View):
-    """Paso 1 del ticket: elegir qué craftear (varios ítems, agrupados por bioma)."""
+class FocoItemsView(discord.ui.LayoutView):
+    """Paso 1 del ticket: elegir qué craftear (un menú por bioma, varios ítems)."""
     def __init__(self, opener: discord.Member):
         super().__init__(timeout=600)
         self.opener = opener
         self.chosen: dict = {}
-        for biomes in _foco_select_groups():
-            self.add_item(FocoItemSelect(biomes))
+        # Components v2: permite un menú por bioma + el botón (el View clásico tiene máx. 5 filas).
+        self.add_item(discord.ui.TextDisplay(
+            "**¿Qué querés craftear con tu foco?**\n"
+            "Elegí ítems en uno o varios biomas y presioná **Continuar**. "
+            "Se va a etiquetar al rol Crafter de cada bioma elegido."))
+        for biome in FOCO_BIOMES:
+            self.add_item(discord.ui.ActionRow(FocoItemSelect(self, biome)))
+        btn = discord.ui.Button(label="Continuar", style=discord.ButtonStyle.success)
+        btn.callback = self.next_step
+        self.add_item(discord.ui.ActionRow(btn))
 
-    @discord.ui.button(label="Continuar", style=discord.ButtonStyle.success, row=4)
-    async def next_step(self, interaction: discord.Interaction, button: discord.ui.Button):
-        items = [it for vals in self.chosen.values() for it in vals]
+    async def next_step(self, interaction: discord.Interaction):
+        items = [it for b in FOCO_BIOMES for it in self.chosen.get(b, [])]
         if not items:
             return await respond_ephemeral(interaction, "❌ Elegí al menos un ítem para craftear.")
         await interaction.response.send_modal(FocoDonorModal(self.opener, items))
@@ -2906,9 +2907,8 @@ class FocoPanelView(discord.ui.View):
         if existing is not None:
             return await respond_ephemeral(interaction, f"❌ Ya tenés un ticket de **Foco Donor** abierto: {existing.mention}")
 
-        # Paso 1: elegir ítems por bioma; "Continuar" abre el modal del foco y crea el canal
-        await interaction.response.send_message("¿Qué querés craftear? Podés elegir varios ítems.",
-                                                view=FocoItemsView(interaction.user), ephemeral=True)
+        # Paso 1: elegir ítems (un menú por bioma); "Continuar" abre el modal del foco y crea el canal
+        await interaction.response.send_message(view=FocoItemsView(interaction.user), ephemeral=True)
 
 # Limpieza si borran el canal manualmente (por si acaso)
 @bot.event
