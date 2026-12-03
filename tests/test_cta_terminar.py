@@ -45,5 +45,10 @@ class CTATerminarFuente(unittest.TestCase):
         self.assertIn("signup={\"message\": message", self.src)
 
 
+    def test_panel_bomb_por_rol(self):
+        f = self.src.split("def cta_bomb_group_specs(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn('g.get("role_id") in roles_of.get(u, set())', f)       # con el rol de la bomb no va a «Sin bomb»
+
+
 if __name__ == "__main__":
     unittest.main()
