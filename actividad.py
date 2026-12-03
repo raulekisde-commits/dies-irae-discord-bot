@@ -93,6 +93,14 @@ def line(f: adb.Ficha, now: datetime) -> str:
     return out
 
 
+class RankingView(PagedView):
+    """Páginas del ranking sin tiempo límite (los botones duran hasta que se reinicia el bot) y que puede mover
+    cualquiera que vea el mensaje (es público)."""
+
+    def __init__(self, pages: List[discord.Embed]):
+        super().__init__(pages, owner_id=None, timeout=None)
+
+
 class ActividadCog(commands.Cog):
     inactividad_g = app_commands.Group(name="inactividad", description="(Staff/Council) Actividad e inactividad de los miembros", guild_only=True)
 
@@ -222,7 +230,7 @@ class ActividadCog(commands.Cog):
         kw = {}
         if data:
             kw["file"] = discord.File(io.BytesIO(data), filename=f"actividad_{now:%Y-%m-%d}.xlsx")
-        view = PagedView(pages, owner_id=interaction.user.id)
+        view = RankingView(pages)
         msg = await interaction.followup.send(embed=pages[0], view=view, allowed_mentions=NO_MENTIONS, **kw)
         view.message = msg
 

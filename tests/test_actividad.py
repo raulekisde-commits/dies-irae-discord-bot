@@ -228,6 +228,9 @@ class ActividadCogTests(ActividadTests):
         self.assertIn("CTA **3/7**", pages[1].description)
         self.assertIn("🗡️ 2 killboard · 📝 1 anotado", pages[1].description)
         self.assertLess(pages[1].description.index("Kingnian"), pages[1].description.index("zabonin"))
+        view = kw["view"]
+        self.assertIsNone(view.timeout)                              # los botones no vencen
+        self.assertTrue(run(view.interaction_check(self.inter(self.alice))))   # cualquiera puede pasar de página
 
     def test_ficha_jugador(self):
         self._semana(100, self.ws, alice_kb=2, alice_voice=1, bob_kb=7)
