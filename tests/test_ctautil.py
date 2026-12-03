@@ -76,11 +76,18 @@ class ScheduleTests(unittest.TestCase):
 
     def test_late_is_dropped(self):
         now = datetime.now(U)
-        self.add(now - timedelta(minutes=30))                                  # el bot estaba caído
+        self.add(now - timedelta(seconds=cu.SCHEDULE_GRACE_SECONDS + 60))      # el bot estaba caído más que el margen
         go, dropped = cu.take_due(self.db, now)
         self.assertEqual(go, [])
         self.assertEqual(len(dropped), 1)
         self.assertEqual(cu.take_due(self.db, now), ([], []))
+
+    def test_restart_within_grace_still_publishes(self):
+        now = datetime.now(U)
+        a = self.add(now - timedelta(minutes=10))                              # reinicio/deploy corto: se publica igual
+        go, dropped = cu.take_due(self.db, now)
+        self.assertEqual([d["id"] for d in go], [a])
+        self.assertEqual(dropped, [])
 
     def test_cancel(self):
         sid = self.add(datetime.now(U) + timedelta(hours=1))

@@ -4149,6 +4149,9 @@ def cta_db_init():
         db_ensure_column(conn, "cta_runs", "track", "INTEGER NOT NULL DEFAULT 0")
         db_ensure_column(conn, "cta_runs", "tab", "TEXT")
         db_ensure_column(conn, "cta_runs", "city", "TEXT")
+        # Respuestas al terminar la CTA: NULL = no se preguntó (CTA vieja o /content), 0 = no, 1 = sí.
+        db_ensure_column(conn, "cta_runs", "has_killboard", "INTEGER")
+        db_ensure_column(conn, "cta_runs", "has_loot", "INTEGER")
         # Split de la CTA track: NULL = pendiente, -1 = en proceso, 0 = no se pudo crear, otro = no usado (el split guarda source_cta_id).
         db_ensure_column(conn, "cta_runs", "split_state", "INTEGER")
         # El ⚔️ era el emoji automático: ya no se agrega, así que se limpia de las posiciones existentes.
@@ -4721,10 +4724,11 @@ def cta_set_signup_option(run_id: int, user_id: int, slot_key: str, option: str)
 
 
 class CTASlotOptionChoiceView(discord.ui.View):
-    """Botones para que quien se anotó en una posición con varias opciones elija cuál juega. Solo los puede usar esa persona."""
-    def __init__(self, run_id: int, user_id: int, slot_key: str, number: int, options: list):
+    """Botones para que quien se anota en una posición con varias opciones elija cuál juega. Solo los puede usar esa persona.
+    Con `signup` (dict con message, run, member, slot) la inscripción recién se hace al elegir: sin opción no queda anotado."""
+    def __init__(self, run_id: int, user_id: int, slot_key: str, number: int, options: list, signup: Optional[dict] = None):
         super().__init__(timeout=600)
-        self.run_id, self.user_id, self.slot_key, self.number = run_id, user_id, slot_key, number
+        self.run_id, self.user_id, self.slot_key, self.number, self.signup = run_id, user_id, slot_key, number, signup
         for opt in options[:25]:
             b = discord.ui.Button(label=opt[:80], style=discord.ButtonStyle.secondary)
             b.callback = self._make_cb(opt)
@@ -4734,6 +4738,8 @@ class CTASlotOptionChoiceView(discord.ui.View):
         async def cb(interaction: discord.Interaction):
             if interaction.user.id != self.user_id:
                 return await interaction.response.send_message("Esta elección no es para vos.", ephemeral=True)
+            if self.signup is not None:
+                return await self._signup_with(interaction, option)
             ok = await asyncio.to_thread(cta_set_signup_option, self.run_id, self.user_id, self.slot_key, option)
             self.stop()
             text = (f"✅ <@{self.user_id}> juega la posición {self.number} como **{discord.utils.escape_markdown(option)}**." if ok
@@ -4742,6 +4748,46 @@ class CTASlotOptionChoiceView(discord.ui.View):
             if ok:
                 cta_request_board_refresh(self.run_id)
         return cb
+
+    async def _signup_with(self, interaction: discord.Interaction, option: str):
+        """Anota a la persona en la posición ya con la opción elegida."""
+        self.stop()
+        sg = self.signup
+        run, member, slot = sg["run"], sg["member"], sg["slot"]
+        try:
+            code, extra = await asyncio.to_thread(cta_try_signup, self.run_id, self.user_id, self.slot_key)
+        except sqlite3.Error as exc:
+            print(f"CTA #{self.run_id}: error guardando inscripción: {exc}")
+            code, extra = "error", None
+        opt = discord.utils.escape_markdown(option)
+        role_label = f"{slot['role_name']} (Party {slot['party_no']})"
+        if code in ("joined", "moved", "same"):
+            await asyncio.to_thread(cta_set_signup_option, self.run_id, self.user_id, self.slot_key, option)
+            if code == "joined":
+                cta_audit(int(run["guild_id"]), self.user_id, "signup", self.run_id, self.slot_key)
+                text = f"✅ <@{self.user_id}> quedó anotado en la posición {self.number} · {role_label} como **{opt}**."
+            elif code == "moved":
+                old_no = cta_number_of_slot_key(json.loads(run["snapshot_json"])["slots"], extra)
+                cta_audit(int(run["guild_id"]), self.user_id, "move_signup", self.run_id, f"{extra}->{self.slot_key}")
+                text = f"✅ <@{self.user_id}> pasó de la posición {old_no} a la {self.number} · {role_label} como **{opt}**."
+            else:
+                text = f"✅ <@{self.user_id}> juega la posición {self.number} como **{opt}**."
+            cta_request_board_refresh(self.run_id)
+        elif code == "closed":
+            text = "🔒 Las inscripciones de esta CTA ya están cerradas."
+        elif code == "occupied":
+            text = f"La posición {self.number} ya la tomó <@{extra}>. Elegí otra."
+        elif code == "locked":
+            text = "Un organizador te asignó tu plaza. Pedile a él que la cambie."
+        else:
+            text = "No pude guardar tu inscripción. Probá de nuevo en unos segundos."
+        await interaction.response.edit_message(content=text, view=None, allowed_mentions=CTA_NO_PINGS)
+        if code in ("joined", "moved"):
+            try:
+                await sg["message"].add_reaction("✅")
+            except Exception:
+                pass
+            await cta_flex_notice(sg["message"], run, member, slot)
 
 
 def cta_choice_options(parts: list, slot_builds: list, added: list) -> list:
@@ -5114,9 +5160,7 @@ async def cta_close_run(run_id: int, reason="timeout"):
     cta_role_tasks.add(task)
     task.add_done_callback(cta_role_tasks.discard)
     if run.get("kind") != "content":                        # /content: solo el split (sin combatlog, panel de stats ni tareas)
-        task2 = asyncio.create_task(cta_create_combatlog_task(run))
-        cta_role_tasks.add(task2)
-        task2.add_done_callback(cta_role_tasks.discard)
+        # el split y el panel de combatlog de una CTA se crean al terminarla, solo si hay loot para splitear
         task4 = asyncio.create_task(cta_create_stats_panel_once(run, int(run["created_by"])))      # hilo de stats + tareas del Staff, ya al cerrar la inscripción
         cta_role_tasks.add(task4)
         task4.add_done_callback(cta_role_tasks.discard)
@@ -5463,7 +5507,8 @@ async def cta_create_track_split(run_id: int):
     Se reclama de forma atómica (split_state -1) para que nunca se cree dos veces; el split además guarda
     source_cta_id, así que aunque se reintente no se duplica."""
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        cur = conn.execute("UPDATE cta_runs SET split_state=-1 WHERE id=? AND status='closed' AND track=1 AND split_state IS NULL", (run_id,))
+        cur = conn.execute("UPDATE cta_runs SET split_state=-1 WHERE id=? AND status='closed' AND track=1 AND split_state IS NULL "
+                           "AND (kind='content' OR has_loot=1)", (run_id,))     # CTA: solo si al terminarla dijeron que hay loot
         claimed = cur.rowcount
         conn.commit()
     if not claimed:
@@ -5596,10 +5641,12 @@ def cta_member_bombs(member, guild_id: int) -> list:
 
 
 class BombChoiceView(discord.ui.View):
-    """Botones para que quien integra varias bombs elija con cuál juega esta CTA. Solo los puede usar esa persona."""
-    def __init__(self, run_id: int, user_id: int, groups: list):
+    """Botones para que quien integra varias bombs elija con cuál juega esta CTA. Solo los puede usar esa persona.
+    Con `join` la anotación como Bomb recién se hace al elegir (sin elegir bomb no queda anotado)."""
+    def __init__(self, run_id: int, user_id: int, groups: list, join: bool = False, panel_id: Optional[int] = None, react_to=None):
         super().__init__(timeout=600)
         self.run_id, self.user_id = run_id, user_id
+        self.join, self.panel_id, self.react_to = join, panel_id, react_to
         for g in groups[:25]:
             b = discord.ui.Button(label=str(g["name"])[:80], style=discord.ButtonStyle.secondary, emoji="💣")
             b.callback = self._make_cb(int(g["id"]), str(g["name"]))
@@ -5609,25 +5656,53 @@ class BombChoiceView(discord.ui.View):
         async def cb(interaction: discord.Interaction):
             if interaction.user.id != self.user_id:
                 return await interaction.response.send_message("Esta elección no es para vos.", ephemeral=True)
-            ok = await asyncio.to_thread(cu.bomb_set_group, DB_PATH, self.run_id, self.user_id, bomb_id)
             self.stop()
-            text = f"💣 <@{self.user_id}> juega esta CTA con **{discord.utils.escape_markdown(name)}**." if ok else "Ya no estás anotado como Bomb en esta CTA."
+            prefix = ""
+            if self.join:
+                joined = await cta_bomb_join(interaction.user, self.run_id, self.panel_id)
+                if not joined.startswith(("💣", "✅")):
+                    return await interaction.response.edit_message(content=joined, view=None, allowed_mentions=CTA_NO_PINGS)
+                prefix = joined + "\n"
+                if self.react_to is not None:
+                    try:
+                        await self.react_to.add_reaction("💣")
+                    except Exception:
+                        pass
+            ok = await asyncio.to_thread(cu.bomb_set_group, DB_PATH, self.run_id, self.user_id, bomb_id)
+            text = prefix + (f"💣 <@{self.user_id}> juega esta CTA con **{discord.utils.escape_markdown(name)}**." if ok else "Ya no estás anotado como Bomb en esta CTA.")
             await interaction.response.edit_message(content=text, view=None, allowed_mentions=CTA_NO_PINGS)
             if ok:
                 cta_request_board_refresh(self.run_id)
         return cb
 
 
-async def cta_bomb_ask_group(user, run_id: int):
-    """Si la persona (recién anotada como Bomb) integra 2 o más bombs: (texto, vista) para preguntarle con cuál juega. Si no, None."""
+async def cta_bomb_ask_group(user, run_id: int, join: bool = False, panel_id: Optional[int] = None, react_to=None):
+    """Si la persona integra 2 o más bombs: (texto, vista) para preguntarle con cuál juega. Si no, None.
+    Con `join` todavía no está anotada: se anota recién al elegir la bomb."""
     run = cta_run_get(run_id)
     if not run or not isinstance(user, discord.Member):
         return None
+    if join and BOMB_ROLE_ID not in {r.id for r in user.roles}:
+        return None                                   # sin el rol: que cta_bomb_join dé el error de siempre
     groups = await asyncio.to_thread(cta_member_bombs, user, int(run["guild_id"]))
     if len(groups) < 2:
         return None
-    return (f"💣 {user.mention}, estás en varias bombs: ¿con cuál jugás **{cta_run_title(run)}**?",
-            BombChoiceView(run_id, user.id, groups))
+    return (f"💣 {user.mention}, estás en varias bombs: ¿con cuál jugás **{cta_run_title(run)}**?"
+            + (" No quedás anotado como Bomb hasta que elijas." if join else ""),
+            BombChoiceView(run_id, user.id, groups, join=join, panel_id=panel_id, react_to=react_to))
+
+
+async def cta_bomb_join_first_ask(channel, user, run_id: int, panel_id: Optional[int] = None, react_to=None) -> bool:
+    """Anotación propia como Bomb: si integra varias bombs, pregunta primero con cuál juega (en `channel`) y no lo anota todavía.
+    True si preguntó (quien llama no tiene que anotarlo)."""
+    ask = await cta_bomb_ask_group(user, run_id, join=True, panel_id=panel_id, react_to=react_to)
+    if ask is None:
+        return False
+    try:
+        await channel.send(ask[0], view=ask[1], delete_after=600, allowed_mentions=discord.AllowedMentions(users=[user]))
+    except discord.HTTPException as exc:
+        print(f"CTA #{run_id}: no pude preguntar la bomb de {user.id}: {exc!r}")
+    return True
 
 
 async def cta_bomb_ask_in_channel(channel, user, run_id: int):
@@ -5750,11 +5825,11 @@ class BombPanelView(discord.ui.View):
         if not p:
             return await interaction.response.send_message("No encontré la CTA de este panel.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
+        ask = await cta_bomb_ask_group(interaction.user, int(p["cta_id"]), join=True, panel_id=int(p["id"]))
+        if ask is not None:                       # varias bombs: se anota recién al elegir con cuál juega
+            return await interaction.followup.send(ask[0], view=ask[1], ephemeral=True, allowed_mentions=CTA_NO_PINGS)
         text = await cta_bomb_join(interaction.user, int(p["cta_id"]), int(p["id"]))
         await interaction.followup.send(text, ephemeral=True, allowed_mentions=CTA_NO_PINGS)
-        ask = await cta_bomb_ask_group(interaction.user, int(p["cta_id"])) if text.startswith("💣") else None
-        if ask is not None:
-            await interaction.followup.send(ask[0], view=ask[1], ephemeral=True, allowed_mentions=CTA_NO_PINGS)
 
 
 async def cta_handle_bomb_message(message: discord.Message) -> bool:
@@ -5763,13 +5838,14 @@ async def cta_handle_bomb_message(message: discord.Message) -> bool:
     if not p:
         return False
     if cu.is_bomb_join_text(message.content):
+        if await cta_bomb_join_first_ask(message.channel, message.author, int(p["cta_id"]), int(p["id"]), react_to=message):
+            return True
         text = await cta_bomb_join(message.author, int(p["cta_id"]), int(p["id"]))
         if text.startswith("💣"):
             try:
                 await message.add_reaction("💣")
             except Exception:
                 pass
-            await cta_bomb_ask_in_channel(message.channel, message.author, int(p["cta_id"]))
         else:
             await cta_reply_short(message, text, 10)
     return True
@@ -5808,16 +5884,99 @@ class CTAFinalConfirmView(discord.ui.View):
         if self.used:
             return await interaction.response.send_message("Ya lo hiciste.", ephemeral=True)
         self.used = True
+        run = cta_run_get(self.run_id)
+        if self.state == "finished" and run and run.get("kind") != "content":     # CTA: antes de terminarla, killboard y loot
+            return await interaction.response.edit_message(content="🗡️ ¿Hubo killboard en esta CTA?",
+                                                           view=CTAFinishQuestionsView(self.run_id, self.user_id))
         await interaction.response.edit_message(content="⏳ Procesando…", view=None)
         if self.state == "finished":
             text, offer_delete = await cta_finish_run(self.run_id, interaction.user.id)
         else:
             text, offer_delete = await cta_abort_run(self.run_id, interaction.user.id), False
-        if offer_delete:
-            await interaction.edit_original_response(content=text + "\n\n¿Querés borrar el mensaje de la CTA del canal? (El split y las stats no se tocan.)",
-                                                     view=CTADeleteMessageView(self.run_id, interaction.user.id))
-        else:
-            await interaction.edit_original_response(content=text, view=None)
+        await cta_final_reply(interaction, self.run_id, text, offer_delete)
+
+
+async def cta_final_reply(interaction: discord.Interaction, run_id: int, text: str, offer_delete: bool):
+    """Último paso del botón «terminado»/«cancelar»: el resultado y, si corresponde, la pregunta de borrar el mensaje."""
+    if offer_delete:
+        await interaction.edit_original_response(content=text + "\n\n¿Querés borrar el mensaje de la CTA del canal? (El split y las stats no se tocan.)",
+                                                 view=CTADeleteMessageView(run_id, interaction.user.id))
+    else:
+        await interaction.edit_original_response(content=text, view=None)
+
+
+class CTAFinishQuestionsView(discord.ui.View):
+    """Al terminar una CTA, antes de crear nada: ¿hubo killboard? y ¿hay loot para splitear? (si hay: tab y city/HO)."""
+    def __init__(self, run_id: int, user_id: int):
+        super().__init__(timeout=300)
+        self.run_id, self.user_id, self.has_kb, self.done = run_id, user_id, None, False
+        self._set_buttons("kb")
+
+    def _set_buttons(self, step: str):
+        self.clear_items()
+        self.step = step
+        yes = discord.ui.Button(label="Sí", style=discord.ButtonStyle.success)
+        no = discord.ui.Button(label="No", style=discord.ButtonStyle.secondary)
+        back = discord.ui.Button(label="Volver", style=discord.ButtonStyle.secondary)
+        yes.callback, no.callback, back.callback = self._yes, self._no, self._back
+        for b in (yes, no, back):
+            self.add_item(b)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message("Esta confirmación es de otra persona.", ephemeral=True)
+            return False
+        if self.done:
+            await interaction.response.send_message("Ya lo hiciste.", ephemeral=True)
+            return False
+        return True
+
+    async def _back(self, interaction: discord.Interaction):
+        self.done = True
+        self.stop()
+        await interaction.response.edit_message(content="Listo, no se cambió nada.", view=None)
+
+    async def _yes(self, interaction: discord.Interaction):
+        if self.step == "kb":
+            self.has_kb = True
+            return await self._ask_loot(interaction)
+        await interaction.response.send_modal(CTALootModal(self))
+
+    async def _no(self, interaction: discord.Interaction):
+        if self.step == "kb":
+            self.has_kb = False
+            return await self._ask_loot(interaction)
+        await interaction.response.edit_message(content="⏳ Procesando…", view=None)
+        await self.finish(interaction, None)
+
+    async def _ask_loot(self, interaction: discord.Interaction):
+        self._set_buttons("loot")
+        await interaction.response.edit_message(
+            content=f"🗡️ Killboard: **{'sí' if self.has_kb else 'no'}**.\n💰 ¿Hay loot para splitear en esta CTA? "
+                    "(Si no hay, no se crean el split ni el panel de combatlog.)", view=self)
+
+    async def finish(self, interaction: discord.Interaction, loot: Optional[tuple]):
+        if self.done:
+            return
+        self.done = True
+        self.stop()
+        text, offer_delete = await cta_finish_run(self.run_id, interaction.user.id, has_killboard=self.has_kb, loot=loot)
+        await cta_final_reply(interaction, self.run_id, text, offer_delete)
+
+
+class CTALootModal(discord.ui.Modal, title="Loot para splitear"):
+    tab = discord.ui.TextInput(label="¿En qué tab depositaron?", max_length=80, placeholder="Ej: Tab 3")
+    city = discord.ui.TextInput(label="City / HO", max_length=80, placeholder="Ej: Martlock o HO de ...")
+
+    def __init__(self, parent: "CTAFinishQuestionsView"):
+        super().__init__(timeout=300)
+        self.parent = parent
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if self.parent.done:
+            return await interaction.response.send_message("Ya lo hiciste.", ephemeral=True)
+        await interaction.response.edit_message(content="⏳ Procesando…", view=None)
+        await self.parent.finish(interaction, (str(self.tab.value).strip(), str(self.city.value).strip()))
 
 
 class CTADeleteMessageButton(discord.ui.DynamicItem[discord.ui.Button], template=r"cta:delmsg:(?P<act>ok|no):(?P<run>\d+):(?P<user>\d+)"):
@@ -5948,8 +6107,10 @@ async def cta_move_voice_after_close(run: dict):
             print(f"CTA #{run['id']}: no pude mover a {m.id}: {exc!r}")
 
 
-async def cta_finish_run(run_id: int, actor_id: int):
-    """Botón «Cerrar CTA». Devuelve (texto para quien lo apretó, si corresponde ofrecer borrar el mensaje)."""
+async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[bool] = None, loot: Optional[tuple] = None):
+    """Botón «Cerrar CTA». Devuelve (texto para quien lo apretó, si corresponde ofrecer borrar el mensaje).
+    CTA (no /content): `has_killboard` = si hubo killboard; `loot` = (tab, city/HO) si hay loot para splitear, None si no.
+    Sin killboard se cancela la tarea de cargarlo y el panel de stats no deja cargarlo; sin loot no se crean el split ni el combatlog."""
     run = cta_run_get(run_id)
     if not run:
         return "No encontré esta CTA.", False
@@ -5958,14 +6119,21 @@ async def cta_finish_run(run_id: int, actor_id: int):
     res = await asyncio.to_thread(cu.begin_final, DB_PATH, run_id, "finished", actor_id)
     if res != "ok":
         return "Esta CTA ya estaba cerrada o cancelada.", False
+    is_content = run.get("kind") == "content"             # /content: solo el split (sin panel de stats ni tareas)
+    if not is_content:
+        db_execute("UPDATE cta_runs SET has_killboard=?, has_loot=?, tab=COALESCE(?, tab), city=COALESCE(?, city) WHERE id=?",
+                   (None if has_killboard is None else int(bool(has_killboard)), int(loot is not None),
+                    loot[0] if loot else None, loot[1] if loot else None, run_id))
     run = cta_run_get(run_id)
-    cta_audit(int(run["guild_id"]), actor_id, "cta_finished", run_id, "")
+    cta_audit(int(run["guild_id"]), actor_id, "cta_finished", run_id,
+              "" if is_content else f"killboard={has_killboard}; loot={'sí' if loot else 'no'}" + (f"; tab={loot[0]}; city={loot[1]}" if loot else ""))
     voice = bot.get_cog("CTAVoiceCog")
     if voice is not None:
         await voice.stop_run(run_id)
     await cta_move_voice_after_close(run)                 # después de cortar el seguimiento de voz
-    is_content = run.get("kind") == "content"             # /content: solo el split (sin panel de stats ni tareas)
     stats_note = "" if is_content else await cta_create_stats_panel_once(run, actor_id)   # normalmente ya existe desde que cerró la inscripción
+    if not is_content:
+        stats_note = (stats_note + " " + await cta_apply_finish_answers(run_id, actor_id, has_killboard, loot)).strip()
     await cta_post_voice_lists(run_id)                                    # recién ahora hay datos de voz completos
     await cta_delete_thread(run)                          # el hilo donde se anotaron se borra al cerrar la CTA
     try:
@@ -5975,6 +6143,35 @@ async def cta_finish_run(run_id: int, actor_id: int):
     await cta_refresh_panel(bot, run_id)
     # ya no se crean las tareas «Repartir el split» ni «Revisar el combat log» (ni en /cta ni en /content)
     return f"🏁 **{cta_run_title(run)}** {'cerrado' if is_content else 'cerrada'}. {stats_note}".rstrip(), True
+
+
+async def cta_apply_finish_answers(run_id: int, actor_id: int, has_killboard: Optional[bool], loot: Optional[tuple]) -> str:
+    """Lo que depende de las respuestas al terminar la CTA. Devuelve una línea para quien apretó el botón."""
+    notes = []
+    if has_killboard is False:
+        cog = bot.get_cog("EncargosCog")
+        if cog is not None:
+            try:
+                await cog.cancel_by_prefix(f"cta:{run_id}:killboard", actor_id, "No hubo killboard")
+            except Exception as exc:
+                print(f"CTA #{run_id}: no pude cancelar la tarea del killboard: {exc!r}")
+        kb_cog = bot.get_cog("KillboardCog")
+        if kb_cog is not None:
+            try:
+                await kb_cog.refresh_stats_panel(run_id)
+            except Exception as exc:
+                print(f"CTA #{run_id}: no pude actualizar el panel de stats: {exc!r}")
+        notes.append("Sin killboard: no se pide ni se puede cargar.")
+    if loot is None:
+        notes.append("Sin loot: no se creó el split ni el panel de combatlog.")
+        return " ".join(notes)
+    await cta_create_track_split(run_id)
+    run = cta_run_get(run_id)
+    if run and not run.get("combatlog_message_id"):        # CTA cerradas antes de este cambio ya lo tenían
+        link = await cta_create_combatlog_panel(run)
+        notes.append(f"Combatlog: {link}." if link else "⚠️ No pude crear el panel de combatlog.")
+    notes.append(f"Split creado (tab **{discord.utils.escape_markdown(loot[0])}**, **{discord.utils.escape_markdown(loot[1])}**).")
+    return " ".join(notes)
 
 
 def _stats_thread_mention(run_id: int) -> str:
@@ -6562,14 +6759,14 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
     bomb_action = cu.parse_cta_bomb_text(message.content)
     if bomb_action and not message.mentions and run.get("kind") != "content":     # `bomb` / `- bomb`: lista Bomb del panel
         rid = int(run["id"])
+        if bomb_action == "join" and await cta_bomb_join_first_ask(message.channel, message.author, rid, react_to=message):
+            return True
         text = await (cta_bomb_join(message.author, rid) if bomb_action == "join" else cta_bomb_leave(message.author, rid))
         if text.startswith(("💣", "👋")):
             try:
                 await message.add_reaction("💣" if bomb_action == "join" else "👋")
             except Exception:
                 pass
-            if text.startswith("💣"):
-                await cta_bomb_ask_in_channel(message.channel, message.author, rid)
         else:
             await cta_reply_short(message, text, 10)
         return True
@@ -6702,6 +6899,17 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
         if not await wujupon_cta.offer_or_error(DB_PATH, message, member, run_id, int(slot["party_no"]), bool(legacy_err),
                                                 bool(access_err), error, lambda: cta_handle_thread_message(message)):
             return True
+    options = await cta_slot_choices(run, slot)
+    if len(options) >= 2:                          # posición con varias opciones: no se anota hasta que elija cuál juega
+        try:
+            await message.channel.send(f"🔀 {member.mention}, la posición {number} tiene varias opciones: ¿cuál jugás? "
+                                       "No quedás anotado hasta que elijas.",
+                                       view=CTASlotOptionChoiceView(run_id, member.id, cta_slot_key(slot), number, options,
+                                                                    signup={"message": message, "run": run, "member": member, "slot": slot}),
+                                       delete_after=600, allowed_mentions=discord.AllowedMentions(users=[member]))
+        except discord.HTTPException as exc:
+            print(f"CTA #{run_id}: no pude preguntar la opción de {member.id}: {exc!r}")
+        return True
     try:
         code, extra = cta_try_signup(run_id, member.id, cta_slot_key(slot))
     except sqlite3.Error as exc:
@@ -8174,7 +8382,7 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
         run_id = cur.lastrowid
         conn.commit()
     run = cta_run_get(run_id)
-    message = head = None
+    message = head = thread = None
     try:
         groups = cta_panel_groups(run)
         pings = discord.AllowedMentions(everyone=True) if scheduled else CTA_NO_PINGS
@@ -8200,6 +8408,11 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
     except Exception as exc:
         print(f"Error publicando CTA #{run_id}: {exc}")
         db_execute("UPDATE cta_runs SET status='error' WHERE id=?", (run_id,))
+        if thread is not None:                     # el hilo no se borra solo al borrar/editar el mensaje: no dejarlo huérfano
+            try:
+                await thread.delete()
+            except Exception:
+                pass
         if message is not None or head is not None:
             try:
                 await (head or message).edit(content="❌ No pude terminar de crear esta CTA.", embeds=[], view=None)
@@ -8271,6 +8484,8 @@ async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Opt
     comp, err = cta_pick_composition(interaction.guild_id, nombre, interaction.user.id)
     if comp is None:
         return await interaction.response.send_message(err, ephemeral=True)
+    if comp.get("content"):
+        return await interaction.response.send_message(f"**{comp['name']}** es una composición de content: publicala con `/content`.", ephemeral=True)
     if programar and programar.strip():
         try:
             at = cu.parse_hhmm_utc(programar)
@@ -8282,7 +8497,7 @@ async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Opt
         cta_audit(interaction.guild_id, interaction.user.id, "cta_scheduled", None, f"id={sid}; composition={comp['name']}; at={at.isoformat()}")
         return await interaction.response.send_message(
             f"⏰ CTA **{comp['name']}** programada para <t:{int(at.timestamp())}:f> (<t:{int(at.timestamp())}:R>) en <#{bs.get("cta")}>, con @everyone y @here. "
-            "Si el bot está apagado a esa hora, se descarta.", ephemeral=True)
+            f"Si el bot está apagado a esa hora, se publica igual al volver (hasta {cu.SCHEDULE_GRACE_SECONDS // 60} min tarde); si no, se descarta.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     run_id, err = await cta_publish(interaction.guild, comp, minutes, titulo, interaction.user.id,
                                     lock_p34=cerrar_p34, dps_last=dps_al_final)
@@ -8292,7 +8507,14 @@ async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Opt
     await interaction.followup.send(f"✅ **{cta_run_title(run)}** publicada en <#{bs.get("cta")}>.", ephemeral=True)
 
 
-cta_command.autocomplete("nombre")(cta_name_autocomplete)
+async def cta_only_name_autocomplete(interaction: discord.Interaction, current: str):
+    """Autocompletado de /cta: solo composiciones que no son de content."""
+    rows = db_fetchall("SELECT name FROM cta_compositions WHERE guild_id=? AND content=0 AND name LIKE ? COLLATE NOCASE ORDER BY name COLLATE NOCASE LIMIT 25",
+                       (interaction.guild_id, f"%{current.strip()}%"))
+    return [app_commands.Choice(name=r["name"][:100], value=r["name"]) for r in rows]
+
+
+cta_command.autocomplete("nombre")(cta_only_name_autocomplete)
 
 
 def is_content_manager(member) -> bool:

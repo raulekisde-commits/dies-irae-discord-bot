@@ -1,0 +1,49 @@
+"""/cta: preguntas al terminar (killboard / loot), compos de content fuera de /cta, hilo huérfano y anotarse eligiendo opción/bomb.
+bot.py no se puede importar en las pruebas: se revisa en el código fuente."""
+import os, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class CTATerminarFuente(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(ROOT, "bot.py"), encoding="utf-8") as f:
+            self.src = f.read()
+        with open(os.path.join(ROOT, "killboards.py"), encoding="utf-8") as f:
+            self.kb = f.read()
+
+    def test_columnas(self):
+        self.assertIn('db_ensure_column(conn, "cta_runs", "has_killboard", "INTEGER")', self.src)
+        self.assertIn('db_ensure_column(conn, "cta_runs", "has_loot", "INTEGER")', self.src)
+
+    def test_split_solo_con_loot(self):
+        self.assertIn("AND (kind='content' OR has_loot=1)", self.src)
+        close = self.src.split("async def cta_close_run(", 1)[1].split("\nasync def ", 1)[0]
+        self.assertNotIn("cta_create_combatlog_task", close)            # el combatlog se crea al terminar, si hay loot
+
+    def test_preguntas_al_terminar(self):
+        self.assertIn("class CTAFinishQuestionsView", self.src)
+        self.assertIn("class CTALootModal", self.src)
+        self.assertIn('cancel_by_prefix(f"cta:{run_id}:killboard"', self.src)
+        self.assertIn("has_killboard: Optional[bool] = None, loot: Optional[tuple] = None", self.src)
+
+    def test_killboard_bloqueado(self):
+        self.assertIn("def _no_killboard(", self.kb)
+        self.assertIn('cta.get("has_killboard") == 0', self.kb)
+
+    def test_cta_sin_compos_de_content(self):
+        self.assertIn('if comp.get("content"):\n        return await interaction.response.send_message(f"**{comp[\'name\']}** es una composición de content', self.src)
+        self.assertIn('cta_command.autocomplete("nombre")(cta_only_name_autocomplete)', self.src)
+
+    def test_hilo_huerfano(self):
+        pub = self.src.split("async def cta_publish(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("await thread.delete()", pub)
+
+    def test_anotarse_eligiendo(self):
+        self.assertIn("No quedás anotado hasta que elijas.", self.src)
+        self.assertIn("async def cta_bomb_join_first_ask(", self.src)
+        self.assertIn("signup={\"message\": message", self.src)
+
+
+if __name__ == "__main__":
+    unittest.main()
