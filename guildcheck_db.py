@@ -14,7 +14,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from dbutil import connect, utcnow_iso, write_tx
 
 INACTIVE_DAYS = 7
-CTA_WEEKLY_MIN = 5
+CTA_WEEKLY_MIN = 7
 CHANNEL_KEY = "leave_alert_channel"
 SNAPSHOT_KEY = "last_seen_at"
 
