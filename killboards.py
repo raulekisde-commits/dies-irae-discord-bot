@@ -780,7 +780,7 @@ class KillboardCog(commands.Cog):
             print(f"CTA #{cta_id}: no pude actualizar los warnings automáticos: {exc!r}")
 
     # ---------- MD al que recibe un warning automático ----------
-    AUTOWARN_DM_KINDS = ("kb_missing", "weapon_mismatch")
+    AUTOWARN_DM_KINDS = ("weapon_mismatch",)     # «no estás en el killboard» (kb_missing) ya no se avisa por MD: queda solo en el hilo de stats
     AUTOWARN_DM_DELAY = 600          # seg: da tiempo a cargar todos los killboards antes de avisar
 
     def _autowarn_dms(self, cta_id: int, title: str, added, removed, weapon_detail: Dict[int, str]):
