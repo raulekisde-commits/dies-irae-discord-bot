@@ -239,6 +239,18 @@ class ConfirmDeleteView(discord.ui.View):
             await self.cog.refresh_stats_panel(int(row["cta_id"]))
 
 
+def _no_killboard(db_path: str, cta_id: int) -> bool:
+    """True si al terminar la CTA se respondió que no hubo killboard."""
+    conn = connect(db_path)
+    try:
+        r = conn.execute("SELECT has_killboard FROM cta_runs WHERE id=?", (cta_id,)).fetchone()
+        return bool(r) and r["has_killboard"] == 0
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
 def cta_of_panel_message(db_path: str, message_id: int) -> Optional[dict]:
     conn = connect(db_path)
     try:
@@ -283,6 +295,8 @@ class StatsPanelView(discord.ui.View):
     async def load_kb(self, interaction: discord.Interaction, button: discord.ui.Button):
         cta = await self._cta(interaction)
         if cta:
+            if cta.get("has_killboard") == 0:
+                return await _say(interaction, "🚫 Al terminar esta CTA se indicó que no hubo killboard: no se carga.")
             await interaction.response.send_modal(KillboardModal(self.cog, int(cta["id"])))
 
     @discord.ui.button(label="Cargar conectados", emoji="📋", style=discord.ButtonStyle.secondary, custom_id="kbpanel:online")
@@ -354,6 +368,8 @@ class KillboardCog(commands.Cog):
     async def do_load(self, interaction: discord.Interaction, cta_id: Optional[int], enlaces: str, me=None):
         """Carga los killboards (comando /killboard cargar o botón del panel de stats). Los permisos se chequean antes."""
         me = me or interaction.user
+        if cta_id is not None and await self.run(_no_killboard, cta_id):
+            return await _say(interaction, "🚫 Al terminar esta CTA se indicó que no hubo killboard: no se carga.")
         ids = parse_ids(enlaces)
         if not ids:
             return await _say(interaction, "❌ No encontré ningún ID de batalla en lo que mandaste.")
@@ -829,7 +845,8 @@ class KillboardCog(commands.Cog):
         if not run or not run["stats_message_id"]:
             return
         n = len(await self.run(kb.battles_of_cta, cta_id))
-        value = f"✅ Cargado ({n} batalla{'s' if n != 1 else ''})" if n else "⏳ Sin cargar"
+        value = (f"✅ Cargado ({n} batalla{'s' if n != 1 else ''})" if n else
+                 "🚫 No hubo" if await self.run(_no_killboard, cta_id) else "⏳ Sin cargar")
         online = await self.run(kb.online_of_cta, cta_id)
         online_value = f"✅ {len(online)} conectados" if online else "⏳ Sin cargar"
         if online and n:

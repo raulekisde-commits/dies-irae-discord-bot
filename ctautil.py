@@ -13,7 +13,7 @@ STATS_CHANNEL_ID = 1565980248133345300
 BOMB_CHANNEL_ID = 1561077720069447680        # canal donde se publica el panel (con su hilo) para anotar a los Bomb de una CTA
 from permisos import BOMB_ROLE_ID  # rol Bomb: los únicos que pueden anotarse ahí
 from permisos import COMBAT_LOOTER_ROLE_ID  # rol Combat Looter: se anota con «cl» y entra al split como looter
-SCHEDULE_GRACE_SECONDS = 120          # si el bot estuvo caído más que esto a la hora de publicar, la CTA programada se descarta
+SCHEDULE_GRACE_SECONDS = 30 * 60      # si el bot estuvo caído más que esto a la hora de publicar, la CTA programada se descarta (un reinicio o deploy no alcanza)
 
 # Los 11 roles de juego: cada posición pide exactamente uno de ellos.
 PLAYED_ROLES = {
