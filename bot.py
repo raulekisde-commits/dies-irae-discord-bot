@@ -5861,7 +5861,7 @@ def is_council_or_caller(member) -> bool:
 class CTAFinalConfirmView(discord.ui.View):
     """Confirmación privada para «Cerrar CTA» / «Cancelar CTA» (evita un clic por error)."""
     def __init__(self, run_id: int, state: str, user_id: int):
-        super().__init__(timeout=120)
+        super().__init__(timeout=600)
         self.run_id, self.state, self.user_id, self.used = run_id, state, user_id, False
         ok = discord.ui.Button(label="Sí, cerrar CTA" if state == "finished" else "Sí, cancelar CTA",
                                style=discord.ButtonStyle.success if state == "finished" else discord.ButtonStyle.danger)
@@ -5887,7 +5887,7 @@ class CTAFinalConfirmView(discord.ui.View):
         run = cta_run_get(self.run_id)
         if self.state == "finished" and run and run.get("kind") != "content":     # CTA: antes de terminarla, killboard y loot
             return await interaction.response.edit_message(content="🗡️ ¿Hubo killboard en esta CTA?",
-                                                           view=CTAFinishQuestionsView(self.run_id, self.user_id))
+                                                           view=CTAFinishQuestionsView(self.run_id, self.user_id, interaction))
         await interaction.response.edit_message(content="⏳ Procesando…", view=None)
         if self.state == "finished":
             text, offer_delete = await cta_finish_run(self.run_id, interaction.user.id)
@@ -5907,10 +5907,19 @@ async def cta_final_reply(interaction: discord.Interaction, run_id: int, text: s
 
 class CTAFinishQuestionsView(discord.ui.View):
     """Al terminar una CTA, antes de crear nada: ¿hubo killboard? y ¿hay loot para splitear? (si hay: tab y city/HO)."""
-    def __init__(self, run_id: int, user_id: int):
-        super().__init__(timeout=300)
+    def __init__(self, run_id: int, user_id: int, first: Optional[discord.Interaction] = None):
+        super().__init__(timeout=840)                  # < 15 min: el último clic todavía puede editar el mensaje al vencer
         self.run_id, self.user_id, self.has_kb, self.done = run_id, user_id, None, False
+        self.last: Optional[discord.Interaction] = first
         self._set_buttons("kb")
+
+    async def on_timeout(self):
+        if self.done or self.last is None:
+            return
+        try:
+            await self.last.edit_original_response(content="⌛ Se venció el tiempo para responder. Apretá de nuevo «CTA terminado».", view=None)
+        except Exception:
+            pass
 
     def _set_buttons(self, step: str):
         self.clear_items()
@@ -5929,6 +5938,7 @@ class CTAFinishQuestionsView(discord.ui.View):
         if self.done:
             await interaction.response.send_message("Ya lo hiciste.", ephemeral=True)
             return False
+        self.last = interaction
         return True
 
     async def _back(self, interaction: discord.Interaction):
@@ -5969,7 +5979,7 @@ class CTALootModal(discord.ui.Modal, title="Loot para splitear"):
     city = discord.ui.TextInput(label="City / HO", max_length=80, placeholder="Ej: Martlock o HO de ...")
 
     def __init__(self, parent: "CTAFinishQuestionsView"):
-        super().__init__(timeout=300)
+        super().__init__(timeout=840)
         self.parent = parent
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -6130,7 +6140,7 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
     voice = bot.get_cog("CTAVoiceCog")
     if voice is not None:
         await voice.stop_run(run_id)
-    await cta_move_voice_after_close(run)                 # después de cortar el seguimiento de voz
+    cta_spawn(cta_move_voice_after_close(run))            # después de cortar el seguimiento de voz; en segundo plano (mover a muchos tarda)
     stats_note = "" if is_content else await cta_create_stats_panel_once(run, actor_id)   # normalmente ya existe desde que cerró la inscripción
     if not is_content:
         stats_note = (stats_note + " " + await cta_apply_finish_answers(run_id, actor_id, has_killboard, loot)).strip()
@@ -6145,9 +6155,35 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
     return f"🏁 **{cta_run_title(run)}** {'cerrado' if is_content else 'cerrada'}. {stats_note}".rstrip(), True
 
 
+def cta_spawn(coro):
+    """Tarea en segundo plano que no se pierde (referencia en cta_role_tasks) y deja el error en el log."""
+    async def runner():
+        try:
+            await coro
+        except Exception as exc:
+            print(f"CTA: falló una tarea en segundo plano: {exc!r}")
+    task = asyncio.create_task(runner())
+    cta_role_tasks.add(task)
+    task.add_done_callback(cta_role_tasks.discard)
+    return task
+
+
 async def cta_apply_finish_answers(run_id: int, actor_id: int, has_killboard: Optional[bool], loot: Optional[tuple]) -> str:
-    """Lo que depende de las respuestas al terminar la CTA. Devuelve una línea para quien apretó el botón."""
+    """Lo que depende de las respuestas al terminar la CTA. Lo lento (tareas, split, combatlog) corre en segundo plano
+    para responderle enseguida a quien apretó el botón. Devuelve una línea para esa persona."""
     notes = []
+    if has_killboard is False:
+        notes.append("Sin killboard: no se pide ni se puede cargar.")
+    if loot is None:
+        notes.append("Sin loot: no se crea el split ni el panel de combatlog.")
+    else:
+        notes.append(f"Creando el split (tab **{discord.utils.escape_markdown(loot[0])}**, **{discord.utils.escape_markdown(loot[1])}**) "
+                     "y el panel de combatlog…")
+    cta_spawn(cta_apply_finish_answers_bg(run_id, actor_id, has_killboard, loot))
+    return " ".join(notes)
+
+
+async def cta_apply_finish_answers_bg(run_id: int, actor_id: int, has_killboard: Optional[bool], loot: Optional[tuple]) -> None:
     if has_killboard is False:
         cog = bot.get_cog("EncargosCog")
         if cog is not None:
@@ -6161,17 +6197,13 @@ async def cta_apply_finish_answers(run_id: int, actor_id: int, has_killboard: Op
                 await kb_cog.refresh_stats_panel(run_id)
             except Exception as exc:
                 print(f"CTA #{run_id}: no pude actualizar el panel de stats: {exc!r}")
-        notes.append("Sin killboard: no se pide ni se puede cargar.")
     if loot is None:
-        notes.append("Sin loot: no se creó el split ni el panel de combatlog.")
-        return " ".join(notes)
+        return
     await cta_create_track_split(run_id)
     run = cta_run_get(run_id)
     if run and not run.get("combatlog_message_id"):        # CTA cerradas antes de este cambio ya lo tenían
-        link = await cta_create_combatlog_panel(run)
-        notes.append(f"Combatlog: {link}." if link else "⚠️ No pude crear el panel de combatlog.")
-    notes.append(f"Split creado (tab **{discord.utils.escape_markdown(loot[0])}**, **{discord.utils.escape_markdown(loot[1])}**).")
-    return " ".join(notes)
+        if not await cta_create_combatlog_panel(run):
+            print(f"CTA #{run_id}: no pude crear el panel de combatlog al terminarla.")
 
 
 def _stats_thread_mention(run_id: int) -> str:

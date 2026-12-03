@@ -27,6 +27,15 @@ class CTATerminarFuente(unittest.TestCase):
         self.assertIn('cancel_by_prefix(f"cta:{run_id}:killboard"', self.src)
         self.assertIn("has_killboard: Optional[bool] = None, loot: Optional[tuple] = None", self.src)
 
+    def test_respuesta_rapida(self):
+        fin = self.src.split("async def cta_finish_run(", 1)[1].split("\nasync def ", 1)[0]
+        self.assertIn("cta_spawn(cta_move_voice_after_close(run))", fin)          # mover el voice no frena la respuesta
+        ans = self.src.split("async def cta_apply_finish_answers(", 1)[1].split("\nasync def ", 1)[0]
+        self.assertIn("cta_spawn(cta_apply_finish_answers_bg(", ans)             # split/combatlog/tareas en segundo plano
+        self.assertNotIn("await cta_create_track_split", ans)
+        self.assertIn("super().__init__(timeout=840)", self.src)
+        self.assertIn("async def on_timeout(self):", self.src.split("class CTAFinishQuestionsView", 1)[1].split("\nclass ", 1)[0])
+
     def test_killboard_bloqueado(self):
         self.assertIn("def _no_killboard(", self.kb)
         self.assertIn('cta.get("has_killboard") == 0', self.kb)
