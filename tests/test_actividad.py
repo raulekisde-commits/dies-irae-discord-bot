@@ -230,9 +230,7 @@ class ActividadCogTests(ActividadTests):
         self.assertLess(pages[1].description.index("Kingnian"), pages[1].description.index("zabonin"))
         view = kw["view"]
         self.assertIsNone(view.timeout)                              # los botones no vencen
-        i = self.inter(self.alice)                                   # un miembro común no lo mueve
-        self.assertFalse(run(view.interaction_check(i)))
-        self.assertTrue(run(view.interaction_check(self.inter(self.staff))))
+        self.assertTrue(run(view.interaction_check(self.inter(self.alice))))   # cualquiera puede pasar de página
 
     def test_ficha_jugador(self):
         self._semana(100, self.ws, alice_kb=2, alice_voice=1, bob_kb=7)

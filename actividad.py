@@ -95,16 +95,10 @@ def line(f: adb.Ficha, now: datetime) -> str:
 
 class RankingView(PagedView):
     """Páginas del ranking sin tiempo límite (los botones duran hasta que se reinicia el bot) y que puede mover
-    cualquiera del Staff o del Council, porque el mensaje es público."""
+    cualquiera que vea el mensaje (es público)."""
 
     def __init__(self, pages: List[discord.Embed]):
         super().__init__(pages, owner_id=None, timeout=None)
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not is_staff_or_council(interaction.user):
-            await interaction.response.send_message("🔒 Solo el Staff y el Council pueden mover este ranking.", ephemeral=True)
-            return False
-        return True
 
 
 class ActividadCog(commands.Cog):
