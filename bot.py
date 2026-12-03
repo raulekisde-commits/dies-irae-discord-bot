@@ -260,6 +260,13 @@ except Exception:
     async def setup_ausencias(*_a, _imp_err=_imp_err):
         raise RuntimeError('No se pudo importar ausencias.py (¿falta subirlo al repo?):\n' + _imp_err)
 try:
+    from actividad import setup_actividad
+except Exception:
+    import traceback as _tb
+    _imp_err = _tb.format_exc()
+    async def setup_actividad(*_a, _imp_err=_imp_err):
+        raise RuntimeError('No se pudo importar actividad.py (¿falta subirlo al repo?):\n' + _imp_err)
+try:
     from expulsar import setup_expulsar
 except Exception:
     import traceback as _tb
@@ -713,6 +720,7 @@ class MyBot(commands.Bot):
             await _safe_setup("utcclock", setup_utcclock, self, DB_PATH, GUILD_ID)
             await _safe_setup("registration", _setup_registration, self, DB_PATH, GUILD_ID)
             await _safe_setup("guildcheck", setup_guildcheck, self, DB_PATH, GUILD_ID)
+            await _safe_setup("actividad", setup_actividad, self, DB_PATH, GUILD_ID)
             await _safe_setup("diagnostico", setup_diagnostico, self, DB_PATH, GUILD_ID)
             await _safe_setup("expulsar", setup_expulsar, self, GUILD_ID)
             await _safe_setup("cores", setup_cores, self, DB_PATH, GUILD_ID)
@@ -8999,7 +9007,8 @@ HELP_SECTIONS = [
         ("/casino limite juego cantidad", "Council", "Pone la apuesta máxima de dados, coinflip o 1v1 (0 quita el límite). Se aplica a las partidas nuevas."),
         ("/registrar usuario_de_albion [usuario]", "Miembros", "Vincula tu cuenta con un personaje de Albion (un personaje solo puede tener un Discord; un Discord puede tener varios personajes). Con `usuario` iniciás el registro de otra persona, pero ella tiene que aceptar desde su cuenta."),
         ("/miembros panel · sin-vincular · fuera-discord [archivo]", "Council / Admin", "Panel con botones de todos los reportes. Miembros con rol y sin personaje de Albion (no lista invitados premium) y jugadores de la guild sin Discord vinculado (no lista alters; con archivo, el mensaje es público)."),
-        ("/miembros inactivos · kick-lista · fuera-guild", "Staff / Council / Admin", "Más de 7 días sin conectarse (según el último export de la guild), candidatos a expulsar por motivo (inactivos, menos de 5 CTA, menos de 3 VODs) marcando quién tiene /ausencia, y registrados que ya no están en la guild con opción de expulsarlos."),
+        ("/miembros inactivos · kick-lista · fuera-guild", "Staff / Council / Admin", "Más de 7 días sin conectarse (según el último export de la guild), candidatos a expulsar por motivo (inactivos, menos de 7 CTA, menos de 3 VODs) marcando quién tiene /ausencia, y registrados que ya no están en la guild con opción de expulsarlos."),
+        ("/inactividad ranking [periodo] [guild] [nivel] [ausencias] [dias_sin_actividad] · jugador persona [periodo]", "Staff / Council", "Ranking público (sin pings, con Excel) de actividad de Smogg y Smogged: arriba los que no llegan a 7 CTA por semana (killboard o anotado + 20 min de voz, contados aparte); content, orbes y fama del juego como puntajes separados; /ausencia y actividad en Discord solo se mencionan. Sugiere pases entre guilds. `jugador` muestra la ficha completa."),
         ("/miembros canal-avisos", "Council / Admin", "Canal donde el bot avisa solo cuando un registrado sale de la guild de Albion, con botones Expulsar / Ignorar."),
         ("/limpiar-miembros [dar_public]", "Admin", "Saca el rol Miembro (y da Public) a quienes no tienen cuenta de Albion enlazada, con confirmación. No toca Staff, Council, admins, invitados premium ni aceptados en espera; no borra balance ni estadísticas."),
         ("/tarea crear titulo descripcion [tags] [foto] [cuando] [tiradas]", "Council", "Publica una tarea en el canal de tareas con el botón Tarea terminada (no hay que tomarla). `tiradas` = tiradas de Wujupón que gana quien la termina (0 a 100, por defecto 1; se ven en el panel). `foto` = para terminarla hay que subir una foto, que queda en el log (`/canal logs tareas`). Las tareas automáticas no tienen botón: se cierran solas cuando el bot detecta que se hicieron. `tags` = una o varias personas y/o roles: se etiqueta solo a ellos y solo ellos (y el Council) la pueden terminar; sin tags se etiqueta al Staff y la terminan Staff, Council, Opinólogo o Coaching. `cuando` = HH:MM UTC o +90m para programarla."),

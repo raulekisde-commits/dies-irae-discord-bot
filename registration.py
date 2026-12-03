@@ -339,6 +339,10 @@ class RegistrationCog(commands.Cog):
                 if not c.guild:
                     c.guild = gname
             self._roster_region = region
+            raw = getattr(self, "_raw_members", None)
+            if raw is None:
+                raw = self._raw_members = {}
+            raw[gname] = data                         # para la foto semanal de fama (/inactividad)
             return members
         return None
 
@@ -371,11 +375,24 @@ class RegistrationCog(commands.Cog):
         self._fresh_guilds = fresh
         self.roster_at = time.time()
         await self._save_roster()
+        await self._save_fame(fresh)
         try:
             await self.sync_renames()
         except Exception:
             traceback.print_exc()
         return True
+
+    async def _save_fame(self, fresh: set) -> None:
+        """Foto semanal de la fama de cada miembro (PvE, PvP, crafteo, recolección) con la lista que ya se bajó: sin llamadas extra."""
+        try:
+            import actividad_db as adb
+            for gname, data in list((getattr(self, "_raw_members", None) or {}).items()):
+                if gname.casefold() in fresh and isinstance(data, list):
+                    await self.run(adb.save_fame, gname, data)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._raw_members = {}
 
     async def sync_renames(self) -> int:
         """Registrados cuyo personaje (por ID) figura en la lista de la guild con otro nombre: se renombraron en Albion.

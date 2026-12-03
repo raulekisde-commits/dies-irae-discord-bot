@@ -1166,7 +1166,7 @@ class GuildCheckCog(commands.Cog):
                             servidor: Optional[app_commands.Choice[str]] = None, publico: bool = False):
         await hist.Historial(self.bot).run(interaction, nombre, getattr(servidor, "value", servidor), publico)
 
-    @miembros_g.command(name="poca-asistencia", description="(Staff) Lista pública: menos de 5 CTA por semana desde que entraron (killboards)")
+    @miembros_g.command(name="poca-asistencia", description="(Staff) Lista pública: menos de 7 CTA por semana desde que entraron (killboards)")
     async def poca_asistencia_cmd(self, interaction: discord.Interaction):
         await self.do_poca_asistencia(interaction)
 

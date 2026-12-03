@@ -38,8 +38,8 @@ class ParseTests(unittest.TestCase):
 
     def test_attendance_since(self):
         ctas = [(NOW - timedelta(days=d), {1} if d % 2 else set()) for d in range(28, 0, -1)]
-        self.assertEqual(gdb.attendance_since(ctas, 1, NOW - timedelta(days=60), NOW), (14, 20, 28))   # desde el 1er killboard
-        self.assertEqual(gdb.attendance_since(ctas, 1, NOW - timedelta(days=7), NOW), (4, 5, 7))       # entró hace 1 semana
+        self.assertEqual(gdb.attendance_since(ctas, 1, NOW - timedelta(days=60), NOW), (14, 28, 28))   # desde el 1er killboard
+        self.assertEqual(gdb.attendance_since(ctas, 1, NOW - timedelta(days=7), NOW), (4, 7, 7))       # entró hace 1 semana
         self.assertIsNone(gdb.attendance_since(ctas, 1, NOW - timedelta(hours=10), NOW))              # recién entró
         self.assertIsNone(gdb.attendance_since([], 1, NOW - timedelta(days=7), NOW))
 
@@ -172,12 +172,12 @@ class GuildCheckTests(DiscordBase):
         self.assertIn("🔒", i.text)
         i = self.inter(self.staff)
         run(self.cog.do_asistencias(i, "actual"))
-        self.assertIn(f"<@{self.alice.id}> · **1/5** ⚠️", i.text)           # el mínimo es 5 aunque haya habido 1 CTA
-        self.assertIn(f"<@{self.bob.id}> · **0/5** ⚠️", i.text)
-        self.assertIn("Debajo de 5", i.text)
+        self.assertIn(f"<@{self.alice.id}> · **1/7** ⚠️", i.text)           # el mínimo es 7 aunque haya habido 1 CTA
+        self.assertIn(f"<@{self.bob.id}> · **0/7** ⚠️", i.text)
+        self.assertIn("Debajo de 7", i.text)
         i = self.inter(self.staff)
         run(self.cog.do_asistencias(i, "actual", self.alice))
-        self.assertIn("Esta semana: **1/5** (1 CTA hechas)", i.text)
+        self.assertIn("Esta semana: **1/7** (1 CTA hechas)", i.text)
         self.assertIn("Total: **1**", i.text)
 
     def test_kick_lista_por_motivo_y_ausencia(self):
