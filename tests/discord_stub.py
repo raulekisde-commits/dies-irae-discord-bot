@@ -600,6 +600,24 @@ class View:
         pass
 
 
+class LayoutView(View):
+    pass
+
+
+class ActionRow(Item):
+    def __init__(self, *children, id=None):
+        self.children = list(children)
+
+    def add_item(self, item):
+        self.children.append(item)
+        return self
+
+
+class TextDisplay(Item):
+    def __init__(self, content, *, id=None):
+        self.content = content
+
+
 def _button(**kwargs):
     def deco(fn):
         fn.__discord_ui_button__ = ("button", kwargs)
@@ -688,6 +706,7 @@ def install():
     ui.View, ui.Button, ui.Select, ui.RoleSelect, ui.Modal, ui.TextInput, ui.Item = View, Button, Select, RoleSelect, Modal, TextInput, Item
     ui.UserSelect, ui.ChannelSelect = UserSelect, ChannelSelect
     ui.FileUpload, ui.Label = FileUpload, Label
+    ui.LayoutView, ui.ActionRow, ui.TextDisplay = LayoutView, ActionRow, TextDisplay
     ui.button, ui.select = _button, _select
     d.ui = ui
     d.ChannelType = ChannelType
