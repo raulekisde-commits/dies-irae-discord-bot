@@ -129,6 +129,15 @@ def live_gaps(signed: Iterable[int], in_voice: Iterable[int]) -> Tuple[List[int]
     return sorted(in_voice - signed), sorted(signed - in_voice)
 
 
+VOICE_LIMIT = 99            # límite normal del voice de la CTA
+VOICE_UNCAP_AT = 96         # con esta cantidad o más se saca el límite (0 = sin límite); al bajar vuelve a VOICE_LIMIT
+
+
+def desired_limit(count: int) -> int:
+    """Límite que corresponde al voice de la CTA según cuántos hay conectados."""
+    return 0 if count >= VOICE_UNCAP_AT else VOICE_LIMIT
+
+
 class CTAVoiceCog(commands.Cog):
     def __init__(self, bot, db_path: str, guild_id: int, channel_id: int = cu.CTA_VOICE_ID):
         self.bot, self.db_path, self.guild_id, self.channel_id = bot, db_path, guild_id, channel_id
@@ -151,9 +160,26 @@ class CTAVoiceCog(commands.Cog):
     async def stop_run(self, cta_id: int):
         await self.run(stop, cta_id)
 
+    async def adjust_limit(self):
+        """0/99 normal; con 96 o más conectados se saca el límite y al bajar de 96 se vuelve a poner. Solo edita si cambia."""
+        lock = self.__dict__.setdefault("_limit_lock", asyncio.Lock())
+        async with lock:
+            guild = self.bot.get_guild(self.guild_id)
+            ch = guild.get_channel(self.channel_id) if guild else None
+            if not isinstance(ch, discord.VoiceChannel):
+                return
+            want = desired_limit(len(ch.members))
+            if ch.user_limit == want:
+                return
+            try:
+                await ch.edit(user_limit=want, reason=f"Voice CTA: {len(ch.members)} conectados")
+            except discord.HTTPException as exc:
+                print(f"Voice CTA: no pude cambiar el límite a {want} (¿permiso «Gestionar canales»?): {exc!r}")
+
     @commands.Cog.listener()
     async def on_ready(self):
         """Tras un reinicio: se vuelve a escanear el canal para no perder a quienes siguen conectados."""
+        await self.adjust_limit()
         try:
             for cid in await self.run(tracking_runs):
                 await self.start(cid)
@@ -162,11 +188,12 @@ class CTAVoiceCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
-        if getattr(member, "bot", False):
-            return
         was = getattr(before.channel, "id", None) == self.channel_id
         now_in = getattr(after.channel, "id", None) == self.channel_id
         if was == now_in:
+            return
+        await self.adjust_limit()                  # el límite cuenta a todos (bots incluidos)
+        if getattr(member, "bot", False):
             return
         try:
             for cid in await self.run(tracking_runs):

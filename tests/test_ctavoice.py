@@ -71,3 +71,13 @@ class LiveGapsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VoiceLimit(unittest.TestCase):
+    """Voice de la CTA: 0/99 normal; con 96 o más se saca el límite y al bajar de 96 vuelve a 99."""
+    def test_umbral(self):
+        import ctavoice
+        self.assertEqual(ctavoice.desired_limit(0), 99)
+        self.assertEqual(ctavoice.desired_limit(95), 99)
+        self.assertEqual(ctavoice.desired_limit(96), 0)
+        self.assertEqual(ctavoice.desired_limit(130), 0)
