@@ -47,6 +47,7 @@ from permisos import COUNCIL_ROLE_ID
 # Rango que muestra la tarjeta de /stats: el de mayor prioridad que tenga la persona (Staff = Municipal).
 STATS_BLOCKED_CHANNEL_ID = int(os.getenv("STATS_BLOCKED_CHANNEL_ID", "1557135745523912875"))   # /stats no se usa acá…
 STATS_CHANNEL_HINT_ID = int(os.getenv("STATS_CHANNEL_HINT_ID", "1565174643642597467"))         # …se indica usar este
+PER_FIGHT_KEYS = ("kills", "assists", "damage")   # en /top muestran también el promedio por killboard de referencia
 STATS_COOLDOWN = float(os.getenv("STATS_COOLDOWN", "8"))   # segundos entre dos /stats de la misma persona
 RANK_PRIORITY = (("council", COUNCIL_ROLE_ID), ("municipal", STAFF_ROLE_ID), ("core", CORE_MEMBER_ROLE_ID), ("member", MIEMBRO_ROLE_ID))
 
@@ -918,12 +919,26 @@ class KillboardCog(commands.Cog):
         rows = await self.run(kb.top, key, 10)
         medals = {1: "🥇", 2: "🥈", 3: "🥉"}
         lines = []
+        num = lambda x: f"{x:,.0f}".replace(",", ".")
         for i, (name, value, d) in enumerate(rows, start=1):
-            v = f"{value:.2f}" if key == "kda" else f"{value:,.0f}".replace(",", ".")
-            extra = f" ({d['first5_pct']:.0f}% de sus peleas)" if key == "first5" else ""
-            lines.append(f"{medals.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** — {v} {unit}{extra}")
-        emb = discord.Embed(title=f"{title} · {GUILD_NAME}", description="\n".join(lines) or "Todavía no hay killboards cargados.", color=discord.Color.gold())
-        emb.set_footer(text="Solo cuentan los killboards cargados por el staff")
+            if key == "deaths":       # ordenado por ratio; el total y los killboards quedan de referencia
+                ratio = f"{value:.2f}".replace(".", ",")
+                text = f"**{ratio}** por killboard ({num(d['deaths'])} muertes en {d['attendance']} killboards)"
+            else:
+                v = f"{value:.2f}" if key == "kda" else num(value)
+                text = f"{v} {unit}"
+                if key == "first5":
+                    text += f" ({d['first5_pct']:.0f}% de sus peleas)"
+                elif key in PER_FIGHT_KEYS and d.get("attendance"):
+                    text += f" · {value / d['attendance']:.1f} por killboard".replace(".", ",")
+            lines.append(f"{medals.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** — {text}")
+        empty = ("Todavía nadie tiene " + str(kb.DEATHS_MIN_FIGHTS) + " killboards cargados." if key == "deaths"
+                 else "Todavía no hay killboards cargados.")
+        emb = discord.Embed(title=f"{title} · {GUILD_NAME}", description="\n".join(lines) or empty, color=discord.Color.gold())
+        footer = "Solo cuentan los killboards cargados por el staff"
+        if key == "deaths":
+            footer = f"Muertes por killboard · mínimo {kb.DEATHS_MIN_FIGHTS} killboards · " + footer.lower()
+        emb.set_footer(text=footer)
         return emb
 
     def _cooldown(self, user_id: int, bucket: Optional[str] = None, seconds: float = USER_COOLDOWN) -> bool:
@@ -951,6 +966,29 @@ class KillboardCog(commands.Cog):
         if self._cooldown(interaction.user.id):
             return await _say(interaction, "⏳ Esperá unos segundos antes de volver a usarlo.")
         await interaction.response.send_message(embed=await self.top_embed(key), allowed_mentions=NO_MENTIONS)
+
+    async def send_weapon_top(self, interaction: discord.Interaction, arma: Optional[str]):
+        """Lo usa `/top tipo:arma`: los que más jugaron un arma en los killboards cargados."""
+        if not arma or not arma.strip():
+            return await _say(interaction, "❌ Para el top de arma completá también la opción `arma` (elegila de la lista).")
+        if not await self._allowed(interaction, "top"):
+            return
+        if self._cooldown(interaction.user.id):
+            return await _say(interaction, "⏳ Esperá unos segundos antes de volver a usarlo.")
+        labels = await self.run(self._weapon_labels, interaction.guild_id or 0)
+        t = arma.strip().casefold()
+        weapon = next((w for w, (en, es, _n) in labels.items() if t in (w.casefold(), en.casefold(), es.casefold())), None)
+        if weapon is None:
+            return await _say(interaction, f"❌ No encontré **{discord.utils.escape_markdown(arma)}** en los killboards cargados. Elegila de la lista.")
+        en, es, _n = labels[weapon]
+        rows = await self.run(kb.weapon_top, weapon, 10)
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = [f"{medals.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** — {battles} killboard{'s' if battles != 1 else ''}"
+                 for i, (name, battles, _uses) in enumerate(rows, start=1)]
+        title = f"⚔️ Top {en}" + (f" ({es})" if es != en else "")
+        emb = discord.Embed(title=f"{title} · {GUILD_NAME}", description="\n".join(lines) or "Nadie la usó todavía.", color=discord.Color.gold())
+        emb.set_footer(text="Killboards cargados por el staff en los que aparece con esa arma en mano principal")
+        await interaction.response.send_message(embed=emb, allowed_mentions=NO_MENTIONS)
 
     async def _main_data(self, discord_id: int) -> Optional[dict]:
         """{name, n, total}: rol main guardado y en cuántas de sus CTA cerradas lo jugó. None si no tiene."""
@@ -1027,7 +1065,7 @@ class KillboardCog(commands.Cog):
         rules = {r["weapon_id"]: r for r in ar.list_rules(db_path, guild_id)}
         return {w: ((rules[w]["name_en"], rules[w]["name_es"]) if w in rules else (w, w)) + (n,) for w, n in used.items()}
 
-    async def _arma_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+    async def arma_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
         try:
             labels = await self.run(self._weapon_labels, interaction.guild_id or 0)
         except Exception:
@@ -1038,31 +1076,6 @@ class KillboardCog(commands.Cog):
                 if not t or t in w.casefold() or t in en.casefold() or t in es.casefold()]
         hits.sort(key=lambda h: (-h[3], h[1].casefold()))
         return [app_commands.Choice(name=(f"{en} · {es}" if es != en else en)[:100], value=w) for w, en, es, _n in hits[:25]]
-
-    @stats_g.command(name="arma", description="Los que más jugaron un arma en los killboards cargados")
-    @app_commands.describe(arma="Arma (escribí parte del nombre, en inglés o español)")
-    @app_commands.autocomplete(arma=_arma_autocomplete)
-    async def stats_arma(self, interaction: discord.Interaction, arma: str):
-        if await self._stats_blocked(interaction):
-            return
-        if not await self._allowed(interaction, "stats"):
-            return
-        if self._cooldown(interaction.user.id, "stats", STATS_COOLDOWN):
-            return await _say(interaction, "⏳ Esperá unos segundos antes de volver a usar /stats.")
-        labels = await self.run(self._weapon_labels, interaction.guild_id or 0)
-        t = (arma or "").strip().casefold()
-        weapon = next((w for w, (en, es, _n) in labels.items() if t in (w.casefold(), en.casefold(), es.casefold())), None)
-        if weapon is None:
-            return await _say(interaction, f"❌ No encontré **{discord.utils.escape_markdown(arma)}** en los killboards cargados. Elegila de la lista.")
-        en, es, _n = labels[weapon]
-        rows = await self.run(kb.weapon_top, weapon, 10)
-        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-        lines = [f"{medals.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** — {battles} killboard{'s' if battles != 1 else ''}"
-                 for i, (name, battles, _uses) in enumerate(rows, start=1)]
-        title = f"⚔️ Top {en}" + (f" ({es})" if es != en else "")
-        emb = discord.Embed(title=f"{title} · {GUILD_NAME}", description="\n".join(lines) or "Nadie la usó todavía.", color=discord.Color.gold())
-        emb.set_footer(text="Killboards cargados por el staff en los que aparece con esa arma en mano principal")
-        await interaction.response.send_message(embed=emb, allowed_mentions=NO_MENTIONS)
 
     @stats_g.command(name="jugador", description="Estadísticas de un jugador (si no indicás a nadie, las tuyas)")
     @app_commands.describe(usuario="Jugador (por defecto, vos)")

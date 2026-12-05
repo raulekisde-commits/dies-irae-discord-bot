@@ -47,6 +47,9 @@ class TopTareas(DiscordBase):
         i = self.inter(self.stf)
         run(self.cog.send_top(i))
         self.assertTrue(i.response.sent[0][1].get("embed") is not None)
+        i = self.inter(self.stf)
+        run(self.cog.topstaff.callback(self.cog, i, None))                          # /topstaff: por defecto, tareas
+        self.assertIn("tareas", i.response.sent[0][1]["embed"].title.lower())
 
     def test_done_logs_and_deletes_panel(self):
         sent = []

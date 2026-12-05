@@ -182,7 +182,15 @@ class TopStatsTests(KBBase):
     def test_top_and_stats(self):
         self.load(self.stf, "1473088480")
         emb = run(self.cog.top_embed("deaths"))
+        self.assertNotIn("Ana", emb.description)                                     # menos de 5 killboards
+        old_min, kb.DEATHS_MIN_FIGHTS = kb.DEATHS_MIN_FIGHTS, 1
+        try:
+            emb = run(self.cog.top_embed("deaths"))
+        finally:
+            kb.DEATHS_MIN_FIGHTS = old_min
         self.assertIn("Ana", emb.description)
+        self.assertIn("por killboard", emb.description)
+        self.assertIn("por killboard", run(self.cog.top_embed("kills")).description)
         i = self.inter(self.mem)
         run(self.cog.send_ranking(i, "kills"))
         self.assertTrue(i.response.sent)

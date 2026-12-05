@@ -69,7 +69,13 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((s["attendance"], s["deaths"], s["first5"]), (2, 3, 2))
         self.assertAlmostEqual(s["first5_pct"], 100.0)
         self.assertEqual(s["max_ip"], 1500); self.assertEqual(s["min_ip"], 1400)
-        self.assertEqual(kb.top(self.db, "deaths")[0][0], "Ana")
+        self.assertEqual(kb.top(self.db, "deaths"), [])                              # menos de DEATHS_MIN_FIGHTS killboards
+        old_min, kb.DEATHS_MIN_FIGHTS = kb.DEATHS_MIN_FIGHTS, 1
+        try:
+            name, ratio, d = kb.top(self.db, "deaths")[0]
+            self.assertEqual((name, ratio, d["deaths"]), ("Ana", 1.5, 3))          # 3 muertes en 2 killboards
+        finally:
+            kb.DEATHS_MIN_FIGHTS = old_min
         self.assertEqual(kb.top(self.db, "attendance")[0][:2], ("Ana", 2))
         self.assertEqual(kb.top(self.db, "min_ip")[0][0], "Cami")                    # el más bajo
         self.assertTrue(kb.delete_battle(self.db, "200", 9))

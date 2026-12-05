@@ -734,25 +734,33 @@ class EconomyCog(commands.Cog):
     async def bal_slash(self, interaction: discord.Interaction, usuario: Optional[discord.Member] = None):
         await self.bal.callback(self, SlashContext(interaction), objetivo=usuario.mention if usuario else "")
 
+    # Ordenadas por categoría (Discord admite 25 como máximo): combate, asistencia, equipo, economía y casino.
     TOP_CHOICES = ([app_commands.Choice(name="💰 Wuju Coins (por defecto)", value="wuju")]
-                   + [app_commands.Choice(name=v[0], value=k) for k, v in kb.TOP_KEYS.items()]
-                   + [app_commands.Choice(name="🎲 Winrate (dados y coinflip)", value="winrate"),
-                      app_commands.Choice(name="🔥 Rachas de coinflip", value="racha"),
-                      app_commands.Choice(name="🛠️ Tareas del staff", value="tareas"),
-                      app_commands.Choice(name="🎓 Coaches (devoluciones)", value="coach"),
+                   + [app_commands.Choice(name=kb.TOP_KEYS[k][0], value=k)
+                      for k in ("kills", "deaths", "assists", "kda", "damage", "death_fame", "first5", "attendance", "skips")]
+                   + [app_commands.Choice(name="⚔ Rol secundario: los que menos juegan su main", value="rolsec")]
+                   + [app_commands.Choice(name=kb.TOP_KEYS[k][0], value=k) for k in ("avg_ip", "max_ip", "min_ip")]
+                   + [app_commands.Choice(name="🗡️ Arma: los que más la jugaron (completá `arma`)", value="arma"),
                       app_commands.Choice(name="🍾 Embo: mayor deuda", value="embo"),
                       app_commands.Choice(name="🃏 Wujupón: los que más ganaron", value="wujupon"),
-                      app_commands.Choice(name="⚔ Rol secundario: los que menos juegan su main", value="rolsec"),
                       app_commands.Choice(name="🔆 Foco donado", value="foco"),
                       app_commands.Choice(name="🔮 Cores reportados", value="core"),
                       app_commands.Choice(name="🌀 Vortex reportados", value="vortex"),
-                      app_commands.Choice(name="🎰 Wujupón dado por /core, /vortex y /arania", value="orbspins")])
+                      app_commands.Choice(name="🎰 Wujupón dado por /core, /vortex y /arania", value="orbspins"),
+                      app_commands.Choice(name="🎲 Winrate (dados y coinflip)", value="winrate"),
+                      app_commands.Choice(name="🔥 Rachas de coinflip", value="racha")])
 
-    @app_commands.command(name="top", description="Todos los tops: Wuju Coins, kills, muertes, primer engage, IP, winrate y tareas")
-    @app_commands.describe(tipo="Qué top ver (si no elegís, el de Wuju Coins)")
+    async def _top_arma_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+        other = self.bot.get_cog("KillboardCog")
+        return await other.arma_autocomplete(interaction, current) if other is not None else []
+
+    @app_commands.command(name="top", description="Todos los tops: Wuju Coins, combate, asistencia, IP, armas, economía y casino")
+    @app_commands.describe(tipo="Qué top ver (si no elegís, el de Wuju Coins)", arma="Solo para el top de arma: escribí parte del nombre")
     @app_commands.choices(tipo=TOP_CHOICES)
+    @app_commands.autocomplete(arma=_top_arma_autocomplete)
     @app_commands.guild_only()
-    async def top_slash(self, interaction: discord.Interaction, tipo: Optional[app_commands.Choice[str]] = None):
+    async def top_slash(self, interaction: discord.Interaction, tipo: Optional[app_commands.Choice[str]] = None,
+                        arma: Optional[str] = None):
         key = getattr(tipo, "value", tipo) or "wuju"
         if key == "wuju":
             return await self.top.callback(self, SlashContext(interaction))
@@ -773,11 +781,11 @@ class EconomyCog(commands.Cog):
             if other is None:
                 return await self._ephemeral(interaction, "❌ El ranking de rachas no está disponible ahora.")
             return await other.send_top_rachas(SlashContext(interaction))
-        if key == "tareas":
-            other = self.bot.get_cog("EncargosCog")
+        if key == "arma":
+            other = self.bot.get_cog("KillboardCog")
             if other is None:
-                return await self._ephemeral(interaction, "❌ El ranking de tareas no está disponible ahora.")
-            return await other.send_top(interaction)
+                return await self._ephemeral(interaction, "❌ Los rankings de killboards no están disponibles ahora.")
+            return await other.send_weapon_top(interaction, arma)
         if key == "embo":
             return await self.send_top_embo_debt(interaction)
         if key == "wujupon":
@@ -793,11 +801,6 @@ class EconomyCog(commands.Cog):
             if other is None:
                 return await self._ephemeral(interaction, "❌ El top de rol secundario no está disponible ahora.")
             return await other.send_top(interaction)
-        if key == "coach":
-            other = self.bot.get_cog("EncargosCog")
-            if other is None:
-                return await self._ephemeral(interaction, "❌ El ranking de coaches no está disponible ahora.")
-            return await other.send_top_coach(interaction)
         await self._ephemeral(interaction, "❌ Tipo de top desconocido.")
 
     async def send_top_embo_debt(self, interaction: discord.Interaction):
