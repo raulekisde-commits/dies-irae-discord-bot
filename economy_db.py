@@ -259,6 +259,14 @@ CREATE TABLE IF NOT EXISTS eco_command_channels (
     command    TEXT PRIMARY KEY,
     channel_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS eco_lifetime_adjustments (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    delta      INTEGER NOT NULL,
+    actor_id   INTEGER NOT NULL,
+    reason     TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -332,21 +340,56 @@ def get_lifetime_deposits(db_path: str, user_id: int) -> int:
     Se calcula desde el historial de movimientos (por eso incluye también lo cargado antes de existir el contador).
     Un ajuste de saldo (importación) suma únicamente si subió el saldo.
     """
-    marks = ",".join("?" for _ in LIFETIME_DEPOSIT_TYPES)
     conn = connect(db_path)
     try:
-        after_id = _lifetime_reset_id(conn)
-        row = conn.execute(
-            f"SELECT COALESCE(SUM(m.delta), 0) AS total {_lifetime_sql(marks)} AND m.user_id = ?",
-            (after_id, *LIFETIME_DEPOSIT_TYPES, LIFETIME_UNDO_KEY, int(user_id))).fetchone()
-        return max(0, int(row["total"]))
+        return max(0, _lifetime_raw(conn, user_id))
     finally:
         conn.close()
+
+
+def _lifetime_raw(conn: sqlite3.Connection, user_id: int) -> int:
+    """Histórico sin el piso en 0: movimientos desde el último reset + correcciones manuales (/eco historico-bal ajustar)."""
+    marks = ",".join("?" for _ in LIFETIME_DEPOSIT_TYPES)
+    row = conn.execute(
+        f"SELECT COALESCE(SUM(m.delta), 0) AS total {_lifetime_sql(marks)} AND m.user_id = ?",
+        (_lifetime_reset_id(conn), *LIFETIME_DEPOSIT_TYPES, LIFETIME_UNDO_KEY, int(user_id))).fetchone()
+    adj = conn.execute("SELECT COALESCE(SUM(delta), 0) AS t FROM eco_lifetime_adjustments WHERE id > ? AND user_id = ?",
+                       (_lifetime_reset_adjust_id(conn), int(user_id))).fetchone()
+    return int(row["total"]) + int(adj["t"])
 
 
 def _lifetime_reset_id(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT value FROM eco_settings WHERE key = 'lifetime_reset_movement_id'").fetchone()
     return int(row["value"]) if row else 0
+
+
+def _lifetime_reset_adjust_id(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT value FROM eco_settings WHERE key = 'lifetime_reset_adjust_id'").fetchone()
+    return int(row["value"]) if row else 0
+
+
+def adjust_lifetime(db_path: str, user_id: int, actor_id: int, mode: str, amount: int, reason: str) -> Tuple[int, int]:
+    """Corrige el Balance histórico de UNA persona sin tocar su balance ni sus movimientos.
+    mode: 'sumar' | 'restar' | 'fijar' (deja el valor exacto). Devuelve (antes, después) tal como se muestran (piso 0)."""
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            raw = _lifetime_raw(conn, user_id)
+            before = max(0, raw)
+            if mode == "sumar":
+                delta = amount
+            elif mode == "restar":
+                delta = -min(amount, before)              # no baja de 0
+            elif mode == "fijar":
+                delta = amount - raw
+            else:
+                raise ValueError(f"modo inválido: {mode}")
+            if delta:
+                conn.execute("INSERT INTO eco_lifetime_adjustments(user_id, delta, actor_id, reason, created_at) VALUES (?,?,?,?,?)",
+                             (int(user_id), int(delta), int(actor_id), reason, utcnow_iso()))
+            return before, max(0, raw + delta)
+    finally:
+        conn.close()
 
 
 def reset_lifetime(db_path: str, actor_id: int) -> int:
@@ -361,8 +404,10 @@ def reset_lifetime(db_path: str, actor_id: int) -> int:
                 f"SELECT COUNT(DISTINCT user_id) c FROM eco_movements WHERE id > ? AND delta > 0 "
                 f"AND COALESCE(kind, 'addmoney') IN ({marks})", (before_id, *LIFETIME_DEPOSIT_TYPES)).fetchone()["c"])
             last = conn.execute("SELECT COALESCE(MAX(id), 0) m FROM eco_movements").fetchone()["m"]
+            last_adj = conn.execute("SELECT COALESCE(MAX(id), 0) m FROM eco_lifetime_adjustments").fetchone()["m"]
             now = utcnow_iso()
-            for key, value in (("lifetime_reset_movement_id", str(int(last))), ("lifetime_reset_at", now), ("lifetime_reset_by", str(int(actor_id)))):
+            for key, value in (("lifetime_reset_movement_id", str(int(last))), ("lifetime_reset_adjust_id", str(int(last_adj))),
+                               ("lifetime_reset_at", now), ("lifetime_reset_by", str(int(actor_id)))):
                 conn.execute("INSERT INTO eco_settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
             return affected
     finally:
@@ -395,6 +440,8 @@ def get_stats(db_path: str) -> EcoStats:
         after_id = _lifetime_reset_id(conn)
         life = conn.execute(f"SELECT COALESCE(SUM(m.delta),0) t {_lifetime_sql(marks)}",
                             (after_id, *LIFETIME_DEPOSIT_TYPES, LIFETIME_UNDO_KEY)).fetchone()["t"]
+        life += conn.execute("SELECT COALESCE(SUM(delta),0) t FROM eco_lifetime_adjustments WHERE id > ?",
+                             (_lifetime_reset_adjust_id(conn),)).fetchone()["t"]
         return EcoStats(int(row["t"]), int(row["p"]), int(row["n"]), int(row["a"]), int(row["hp"]), int(row["hn"]), int(life))
     finally:
         conn.close()
