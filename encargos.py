@@ -269,8 +269,19 @@ class EncargosCog(commands.Cog):
         await _say(interaction, f"✅ Tarea #{t.id} publicada en <#{t.channel_id}>." if t.status != "scheduled"
                    else f"⚠️ Tarea #{t.id} guardada, pero no pude publicarla ahora; se reintenta sola.")
 
+    @app_commands.command(name="topstaff", description="Tops del staff: tareas finalizadas y coaches (devoluciones)")
+    @app_commands.describe(tipo="Qué top ver (si no elegís, el de tareas)")
+    @app_commands.choices(tipo=[app_commands.Choice(name="🛠️ Tareas del staff (por defecto)", value="tareas"),
+                                app_commands.Choice(name="🎓 Coaches (devoluciones)", value="coach")])
+    @app_commands.guild_only()
+    async def topstaff(self, interaction: discord.Interaction, tipo: Optional[app_commands.Choice[str]] = None):
+        key = getattr(tipo, "value", tipo) or "tareas"
+        if key == "coach":
+            return await self.send_top_coach(interaction)
+        await self.send_top(interaction)
+
     async def send_top_coach(self, interaction: discord.Interaction):
-        """Lo usa `/top coach`: quiénes dan más devoluciones (cierran más tareas de coaching)."""
+        """Lo usa `/topstaff coach`: quiénes dan más devoluciones (cierran más tareas de coaching)."""
         from coaching_db import week_start
         since = week_start().isoformat()
         total = await self.run(edb.top_coaches, 10)
@@ -286,7 +297,7 @@ class EncargosCog(commands.Cog):
         await interaction.response.send_message(embed=emb, allowed_mentions=NO_MENTIONS)
 
     async def send_top(self, interaction: discord.Interaction):
-        """Lo usa `/top tareas`: quién finalizó más tareas del staff, de a 10 por página (botón Siguiente)."""
+        """Lo usa `/topstaff tareas`: quién finalizó más tareas del staff, de a 10 por página (botón Siguiente)."""
         if not can_take(interaction.user):
             return await _say(interaction, "🔒 Solo el Staff, el Council y el rol Opinólogo pueden ver este ranking.")
         _, done = await self.run(edb.top_users, 1000)

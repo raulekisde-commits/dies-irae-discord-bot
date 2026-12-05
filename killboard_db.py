@@ -341,7 +341,7 @@ def all_player_stats(db_path: str) -> Dict[str, dict]:
 
 TOP_KEYS = {
     "kills": ("⚔️ Top kills", "kills", True, "kills"),
-    "deaths": ("💀 Top muertes", "deaths", True, "muertes"),
+    "deaths": ("💀 Top muertes por killboard", "deaths", True, "muertes"),
     "assists": ("🤝 Top asistencias a kills", "assists", True, "asistencias"),
     "kda": ("🎯 Mejor KDA", "kda", True, "KDA"),
     "damage": ("🔥 Top daño", "damage", True, "de daño"),
@@ -355,7 +355,11 @@ TOP_KEYS = {
 }
 
 
+DEATHS_MIN_FIGHTS = 5   # el top muertes se ordena por muertes por killboard, solo con al menos esta cantidad de killboards
+
+
 def top(db_path: str, key: str, size: int = 10) -> List[Tuple[str, float, dict]]:
+    """Para "deaths" el valor es el ratio muertes/killboard (con DEATHS_MIN_FIGHTS killboards o más); el total queda en d["deaths"]."""
     title, field, desc, _unit = TOP_KEYS[key]
     if key == "skips":
         return skip_top(db_path, size)
@@ -364,8 +368,12 @@ def top(db_path: str, key: str, size: int = 10) -> List[Tuple[str, float, dict]]
         v = d[field]
         if v is None or v <= 0:
             continue
+        if key == "deaths":
+            if d["attendance"] < DEATHS_MIN_FIGHTS:
+                continue
+            v = d["deaths"] / d["attendance"]
         rows.append((d["name"], v, d))
-    rows.sort(key=lambda r: ((-r[1] if desc else r[1]), r[0].casefold()))
+    rows.sort(key=lambda r: ((-r[1] if desc else r[1]), -r[2].get("deaths", 0) if key == "deaths" else 0, r[0].casefold()))
     return rows[:size]
 
 
@@ -484,7 +492,7 @@ def weapons_of_cta(db_path: str, cta_id: int) -> Dict[str, Dict[str, int]]:
 
 
 def weapons_used(db_path: str) -> Dict[str, int]:
-    """{arma: en cuántos killboards aparece} de todas las armas registradas (para el autocompletado de /stats arma)."""
+    """{arma: en cuántos killboards aparece} de todas las armas registradas (para el autocompletado de /top arma)."""
     conn = connect(db_path)
     try:
         return {r["weapon"]: int(r["n"]) for r in conn.execute(
