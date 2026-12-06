@@ -203,6 +203,23 @@ class ListasMainTests(unittest.TestCase):
         self.assertIn("🔒", said["text"])
 
 
+    def test_bomb_sin_main_bomb(self):
+        bomb_members = [self.members[0], self.members[1], self.members[3], self.members[4]]     # 1 Healer, 2 Dps, 4 sin main, 99 bot
+        bomb_members.append(type(self.members[0])(id=5, bot=False, mention="<@5>", display_name="u5"))
+        mdb.set_main(self.db, 5, mr.BOMB_ROLE_ID, "manual")
+        bomb = NS(id=mr.BOMB_COMMON_ROLE_ID, members=bomb_members)
+        self.inter.guild = NS(get_role=lambda rid: bomb if rid == mr.BOMB_COMMON_ROLE_ID else None)
+        run(self.cog.mr_bomb.callback(self.cog, self.inter))
+        emb = self.sent["embed"]
+        self.assertIn("(3 de 4)", emb.title)
+        for uid in (1, 2, 4):
+            self.assertIn(f"<@{uid}>", emb.description)
+        self.assertNotIn("<@5>", emb.description)
+        self.assertNotIn("<@99>", emb.description)
+        self.assertIn("main **Healer**", emb.description)
+        self.assertIn("main **sin cargar**", emb.description)
+
+
 class ReclutamientoFuente(unittest.TestCase):
     """bot.py no se puede importar en las pruebas: se revisa el código fuente."""
     def test_aceptar_pide_y_guarda_main(self):

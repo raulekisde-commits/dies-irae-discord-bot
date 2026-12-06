@@ -21,6 +21,7 @@ from permisos import RECRUITER_ROLE_ID
 from permisos import MIEMBRO_ROLE_ID     # miembros de la guild (los que deberían tener main)
 NO_MENTIONS = discord.AllowedMentions.none()
 from permisos import BOMB_ROLE_ID   # quien tiene este rol no entra al /top rolsec
+from bombs import BOMB_COMMON_ROLE_ID   # rol de Discord que tienen todos los de cualquier bomb
 
 ACCEPTED_TITLE = "POSTULACIÓN ACEPTADA"
 APPLICANT_FIELD = "👤 Postulante"
@@ -239,6 +240,22 @@ class MainRoleCog(commands.Cog):
         lines = [f"`{i}.` {m.mention} — {discord.utils.escape_markdown(m.display_name)}" for i, m in enumerate(con, start=1)]
         await self.send_list(interaction, f"⚔ Main {rol.name}: {len(con)} miembro(s)", lines,
                              f"Nadie tiene {rol.name} como rol main.", f"Miembros actuales de la guild · {len(members)} en total")
+
+
+    @mr_g.command(name="bomb", description="(Staff/Council/Reclutador) Quienes tienen el rol de bomb pero su rol main no es Bomb")
+    async def mr_bomb(self, interaction: discord.Interaction):
+        if not can_edit(interaction.user):
+            return await _say(interaction, "🔒 Solo el Staff, el Council y los reclutadores pueden ver esto.")
+        role = interaction.guild.get_role(BOMB_COMMON_ROLE_ID) if interaction.guild is not None else None
+        if role is None:
+            return await _say(interaction, f"⚠️ No encuentro el rol de bomb (<@&{BOMB_COMMON_ROLE_ID}>).")
+        mains = await self.run(mdb.all_mains)
+        members = sorted((m for m in role.members if not m.bot), key=lambda m: m.display_name.casefold())
+        fuera = [m for m in members if mains.get(m.id) != BOMB_ROLE_ID]
+        lines = [f"`{i}.` {m.mention} — {discord.utils.escape_markdown(m.display_name)} · main **{mdb.role_name(mains.get(m.id)) if m.id in mains else 'sin cargar'}**"
+                 for i, m in enumerate(fuera, start=1)]
+        await self.send_list(interaction, f"💣 Rol bomb sin main Bomb ({len(fuera)} de {len(members)})", lines,
+                             "✅ Todos los que tienen el rol de bomb tienen Bomb como rol main.", "Cambialo con /mainrole set")
 
 
 async def setup_mainrole(bot, db_path: str, guild_id: int) -> MainRoleCog:
