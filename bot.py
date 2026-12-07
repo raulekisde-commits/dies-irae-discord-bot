@@ -519,6 +519,7 @@ FOCO_LOG_CHANNEL_ID = 1468345144502915313
 bs.register("foco_log", "Log de Foco Donor", FOCO_LOG_CHANNEL_ID, "Donaciones de foco aprobadas (/canal log-foco)")
 
 FOCO_TOPIC_PREFIX = "FOCO_DONOR"
+FOCO_SPINS_MAX = 8   # tope de tiradas que puede dar quien cierra el ticket
 FOCO_PANEL_DESC = (
     "¿Te sobra foco? Donalo a la guild para que los Crafters lo usen en el equipo de las CTAs.\n\n"
     "**Cómo funciona:**\n"
@@ -528,7 +529,7 @@ FOCO_PANEL_DESC = (
     "3️⃣ Presioná **Continuar** y escribí cuánto foco donás (ej: 30000 o 30k).\n"
     "4️⃣ Se abre un ticket privado y se etiqueta al rol **Crafter** de cada bioma que elegiste.\n"
     "5️⃣ Un Staff revisa la donación y la aprueba o rechaza.\n\n"
-    "🎰 **Por cada donación aprobada recibís tiradas del Wujupón: 1 con baja spec, 3 con spec.**"
+    f"🎰 **Por cada donación aprobada recibís tiradas del Wujupón (hasta {FOCO_SPINS_MAX}).**"
 )
 # Bioma (ciudad) -> (rol Crafter que se etiqueta, ítems que se craftean ahí)
 FOCO_BIOMES = {
@@ -2737,10 +2738,16 @@ class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
         required=True,
         max_length=20
     )
+    tiradas = discord.ui.TextInput(
+        label=f"Tiradas de Wujupón (0 a {FOCO_SPINS_MAX})",
+        required=True,
+        max_length=2
+    )
 
     def __init__(self, foco_default: Optional[int] = None, spins: int = FOCO_SPINS_LOW_SPEC):
         super().__init__()
         self.spins = spins
+        self.tiradas.default = str(spins)
         if foco_default is not None:
             self.foco_donado.default = str(foco_default)
 
@@ -2751,7 +2758,12 @@ class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
         if not isinstance(ch, discord.TextChannel) or interaction.guild is None:
             return await respond_ephemeral(interaction, "❌ Este canal no es válido para esta acción.")
 
-        n = self.spins
+        try:
+            n = int(str(self.tiradas.value).strip())
+        except ValueError:
+            n = -1
+        if not 0 <= n <= FOCO_SPINS_MAX:
+            return await respond_ephemeral(interaction, f"❌ Las tiradas tienen que ser un número de 0 a {FOCO_SPINS_MAX}.")
         foco_amount = _foco_db.parse_amount(str(self.foco_donado.value))
         if foco_amount is None or foco_amount > _foco_db.MAX_AMOUNT:
             return await respond_ephemeral(interaction, "❌ El foco donado tiene que ser un número (ej: 30000 o 30k).")
