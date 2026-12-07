@@ -1596,6 +1596,37 @@ class EconomyCog(commands.Cog):
             traceback.print_exc()
             await self._ephemeral(interaction, "❌ No pude completar la operación.")
 
+    @historico_bal.command(name="ajustar", description="(Admin) Corrige el Balance histórico de una persona (no toca su balance)")
+    @app_commands.describe(usuario="Persona a corregir", operacion="Sumar, restar o fijar el valor exacto",
+                           cantidad="Cantidad (ej: 5.000.000 o 5m; con fijar se acepta 0)", motivo="(Opcional) Motivo de la corrección")
+    @app_commands.choices(operacion=[app_commands.Choice(name="Sumar", value="sumar"), app_commands.Choice(name="Restar", value="restar"),
+                                     app_commands.Choice(name="Fijar valor exacto", value="fijar")])
+    async def historico_ajustar(self, interaction: discord.Interaction, usuario: discord.Member, operacion: app_commands.Choice[str],
+                                cantidad: str, motivo: Optional[str] = None):
+        try:
+            if interaction.guild is None or not is_admin_member(interaction.user):
+                return await self._ephemeral(interaction, "❌ Este comando es solo para el propietario del servidor o administradores.")
+            mode = operacion.value
+            try:
+                amount = 0 if mode == "fijar" and (cantidad or "").strip() == "0" else eco.parse_amount_short(cantidad)
+            except eco.AmountError as exc:
+                return await self._ephemeral(interaction, f"❌ {exc}")
+            reason = eco.clean_reason(motivo, "Corrección del balance histórico")
+            before, after = await self._db(eco.adjust_lifetime, usuario.id, interaction.user.id, mode, amount, reason)
+            await interaction.response.send_message(
+                f"✅ Balance histórico de {usuario.mention}: {self.money(before)} → **{self.money(after)}**. El balance actual no cambió.",
+                ephemeral=True, allowed_mentions=NO_MENTIONS)
+            if before != after:
+                emb = discord.Embed(title="📈 Balance histórico corregido", color=discord.Color.orange())
+                emb.add_field(name="Persona", value=usuario.mention, inline=True)
+                emb.add_field(name="Ejecutado por", value=interaction.user.mention, inline=True)
+                emb.add_field(name="Antes → después", value=f"{self.money(before)} → {self.money(after)}", inline=False)
+                emb.add_field(name="Motivo", value=reason, inline=False)
+                await self._audit_note(emb)
+        except Exception:
+            traceback.print_exc()
+            await self._ephemeral(interaction, "❌ No pude completar la operación.")
+
     @eco_g.command(name="eco-stats", description="(Staff) Muestra cuánto Wuju Coins hay cargado en total")
     async def eco_stats(self, interaction: discord.Interaction):
         try:

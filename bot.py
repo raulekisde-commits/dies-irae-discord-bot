@@ -4908,8 +4908,17 @@ def cta_bomb_group_specs(guild_id: int, bombs: list, chosen: Optional[dict] = No
         groups = []
     out, placed = [], set()
     valid = {g["id"] for g in groups}
+    guild = bot.get_guild(int(guild_id))
+    roles_of = {}                                  # integrar una bomb también es tener su rol (igual que al anotarse)
+    for u in bombs:
+        m = guild.get_member(int(u)) if guild is not None else None
+        roles_of[u] = {r.id for r in m.roles} if m is not None else set()
+
+    def in_group(u, g) -> bool:
+        return u in g["members"] or g.get("role_id") in roles_of.get(u, set())
+
     for g in groups:
-        ids = [u for u in bombs if (chosen[u] == g["id"] if chosen.get(u) in valid else u in g["members"])]
+        ids = [u for u in bombs if (chosen[u] == g["id"] if chosen.get(u) in valid else in_group(u, g))]
         if not ids:
             continue
         placed.update(ids)

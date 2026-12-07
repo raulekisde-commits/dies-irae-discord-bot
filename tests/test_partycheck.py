@@ -93,3 +93,20 @@ class CompareTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PartiesParse(unittest.TestCase):
+    """/party mover acepta varias parties: «4,5,6», «4 5 6», «4-6»."""
+    def test_formatos(self):
+        import partycheck
+        self.assertEqual(partycheck.parse_parties("4"), [4])
+        self.assertEqual(partycheck.parse_parties("4,5,6"), [4, 5, 6])
+        self.assertEqual(partycheck.parse_parties("4, 5 6"), [4, 5, 6])
+        self.assertEqual(partycheck.parse_parties("4-6"), [4, 5, 6])
+        self.assertEqual(partycheck.parse_parties("1,1,2"), [1, 2])
+
+    def test_invalidos(self):
+        import partycheck
+        for bad in ("", "0", "21", "a", "4-25"):
+            with self.assertRaises(ValueError):
+                partycheck.parse_parties(bad)
