@@ -17,7 +17,7 @@ class CTATerminarFuente(unittest.TestCase):
         self.assertIn('db_ensure_column(conn, "cta_runs", "has_loot", "INTEGER")', self.src)
 
     def test_split_solo_con_loot(self):
-        self.assertIn("AND (kind='content' OR has_loot=1)", self.src)
+        self.assertIn("AND has_loot=1", self.src)                         # CTA y /content: split solo si hay loot
         close = self.src.split("async def cta_close_run(", 1)[1].split("\nasync def ", 1)[0]
         self.assertNotIn("cta_create_combatlog_task", close)            # el combatlog se crea al terminar, si hay loot
 
