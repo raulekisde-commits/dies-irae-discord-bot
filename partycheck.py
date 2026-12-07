@@ -59,6 +59,27 @@ async def ocr_words(image: bytes, filename: str, api_key: str) -> List[Tuple[str
     return pc.ocrspace_words(data)
 
 
+def parse_parties(text: str) -> List[int]:
+    """«4,5,6», «4 5 6», «4-6» o «4» -> [4, 5, 6]. ValueError con mensaje listo si algo no es una party válida (1 a 20)."""
+    import re
+    out: List[int] = []
+    for tok in re.split(r"[,\s;/y]+", (text or "").strip().lower()):
+        if not tok:
+            continue
+        m = re.fullmatch(r"(\d{1,2})(?:-(\d{1,2}))?", tok)
+        if not m:
+            raise ValueError(f"No entendí «{tok}». Usá números de party, por ejemplo `4,5,6` o `4-6`.")
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        if a > b:
+            a, b = b, a
+        if a < 1 or b > 20:
+            raise ValueError("Las parties van del 1 al 20.")
+        out += [n for n in range(a, b + 1) if n not in out]
+    if not out:
+        raise ValueError("Indicá al menos una party, por ejemplo `4` o `4,5,6`.")
+    return out
+
+
 def _field(lines: List[str]) -> str:
     """Valor de campo de embed (máx. 1024 caracteres)."""
     out, size = [], 0
@@ -151,23 +172,28 @@ class PartyCheckCog(commands.Cog):
         res = pc.compare(names, rows, party)
         await interaction.followup.send(embed=build_embed(run, res, names), allowed_mentions=NO_MENTIONS)
 
-    @party.command(name="mover", description="(Staff/Council/Caller) Mueve al voice a los anotados de una party que estén conectados")
-    @app_commands.describe(party="Número de party de la CTA", canal="Canal de voz destino",
+    @party.command(name="mover", description="(Staff/Council/Caller) Mueve al voice a los anotados de una o varias parties que estén conectados")
+    @app_commands.describe(party="Party o parties de la CTA: 4, o 4,5,6, o 4-6", canal="Canal de voz destino",
                            cta="Número de CTA (si no lo usás en el hilo de la CTA)")
-    async def mover(self, interaction: discord.Interaction, party: app_commands.Range[int, 1, 20],
+    async def mover(self, interaction: discord.Interaction, party: str,
                     canal: discord.VoiceChannel, cta: Optional[int] = None):
         if not is_loader_in_cta(interaction.user):
             return await interaction.response.send_message("🔒 Solo Staff, Council o Caller.", ephemeral=True)
+        try:
+            parties = parse_parties(party)
+        except ValueError as exc:
+            return await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
         run = await asyncio.to_thread(pc.cta_for_channel, self.db_path, interaction.channel_id, cta)
         if run is None:
             return await interaction.response.send_message("❌ No encontré la CTA. Usalo en el hilo de la CTA o indicá `cta`.",
                                                            ephemeral=True)
         rows = await asyncio.to_thread(pc.signups, self.db_path, int(run["id"]))
-        ids = [r["user_id"] for r in rows if r["party_no"] == party]
+        ids = [r["user_id"] for r in rows if r["party_no"] in parties]
+        label = ("Party " if len(parties) == 1 else "Parties ") + ", ".join(str(p) for p in parties)
         if not ids:
-            parties = ", ".join(str(p) for p in sorted({r["party_no"] for r in rows})) or "ninguna"
-            return await interaction.response.send_message(f"❌ La Party {party} no tiene anotados en la CTA #{run['id']} "
-                                                           f"(con anotados: {parties}).", ephemeral=True)
+            con = ", ".join(str(p) for p in sorted({r["party_no"] for r in rows})) or "ninguna"
+            return await interaction.response.send_message(f"❌ {label}: sin anotados en la CTA #{run['id']} "
+                                                           f"(con anotados: {con}).", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         moved, already, offline, failed = [], [], [], []
         for uid in ids:
@@ -178,12 +204,12 @@ class PartyCheckCog(commands.Cog):
                 already.append(uid)
             else:
                 try:
-                    await m.move_to(canal, reason=f"/party mover CTA #{run['id']} Party {party} por {interaction.user}")
+                    await m.move_to(canal, reason=f"/party mover CTA #{run['id']} {label} por {interaction.user}")
                     moved.append(uid)
                 except Exception as exc:
                     print(f"/party mover: no pude mover a {uid}: {exc!r}")
                     failed.append(uid)
-        e = discord.Embed(title=f"Party {party} → {canal.name} · CTA #{run['id']}",
+        e = discord.Embed(title=f"{label} → {canal.name} · CTA #{run['id']}"[:256],
                           color=discord.Color.green() if not failed else discord.Color.orange())
         e.add_field(name=f"✅ Movidos ({len(moved)})", value=_field([f"<@{u}>" for u in moved]), inline=False)
         if already:
