@@ -21,7 +21,7 @@ DEFAULT_WEAPONS = [
     ('2H_CLAYMORE', 'Claymore', 'Claymore', 'dps'),
     ('2H_CLAYMORE_AVALON', 'Kingmaker', 'Crea-reyes', 'dps'),
     ('2H_CLEAVER_HELL', 'Carving Sword', 'Espada tallada', 'pierce'),
-    ('2H_COMBATSTAFF_MORGANA', 'Black Monk Staff', 'Bastón de monje negro', 'dps'),
+    ('2H_COMBATSTAFF_MORGANA', 'Black Monk Staff', 'Bastón de monje negro', 'tank'),
     ('2H_CROSSBOW', 'Crossbow', 'Ballesta', 'dps'),
     ('2H_CROSSBOW_CANNON_AVALON', 'Energy Shaper', 'Modelador de energía', 'shaper'),
     ('2H_CROSSBOWLARGE', 'Heavy Crossbow', 'Ballesta pesada', 'dps'),
