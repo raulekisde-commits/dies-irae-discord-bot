@@ -581,6 +581,13 @@ class RegistrationDiscordTests(DiscordBase):
         run(self.cog.check_pending_recruits())
         self.assertEqual(rdb.list_pending_recruits(self.db), [])
 
+    def test_recruit_accept_gives_24h_immunity(self):
+        self._recruit_setup()
+        self.members_in_guild = [{"Id": "id-forastero", "Name": "Forastero", "GuildName": "Smogg"}]
+        run(self.cog.accept_recruit(self.newbie, "Forastero", self.r_main.id, "Tank", self.council))
+        self.assertIn(self.newbie.id, rdb.immune_recruits(self.db))                                # recién aceptado: inmune
+        self.assertNotIn(self.newbie.id, rdb.immune_recruits(self.db, hours=0))                    # vencido el plazo: ya no
+
     def test_old_pending_recruit_without_roles_gets_them(self):
         self._recruit_setup()
         rdb.admin_link(self.db, self.newbie.id, "Forastero", self.council.id)

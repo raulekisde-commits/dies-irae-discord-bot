@@ -980,6 +980,7 @@ class GuildCheckCog(commands.Cog):
         moving = await reg.transfer_targets()                                   # /miembros cambiar-guild en curso: no es una salida
         try:                                                                    # reclutas aceptados que todavía no figuran en la guild: no es una salida
             pending = {p.discord_id for p in await asyncio.to_thread(rdb.list_pending_recruits, self.db_path)}
+            pending |= await asyncio.to_thread(rdb.immune_recruits, self.db_path)   # aceptados hace menos de 24 h: la API puede no mostrarlos todavía
         except Exception:
             traceback.print_exc()
             return 0

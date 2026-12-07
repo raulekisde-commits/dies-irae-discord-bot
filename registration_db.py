@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 from dbutil import connect, utcnow_iso
 
 PENDING_TTL_MINUTES = 15                                 # el dueño de la cuenta tiene 15 min para aceptar
+RECRUIT_IMMUNITY_HOURS = 24                              # aceptado por ticket: 24 h sin que el bot le saque roles (la API de Albion tarda)
 MAX_REQUESTS_PER_HOUR = 5                                # por persona que inicia solicitudes (anti-spam / suplantación repetida)
 
 SCHEMA = """
@@ -632,6 +633,22 @@ def remove_pending_recruit(db_path: str, discord_id: int, actor_id: Optional[int
             if n:
                 _audit(conn, actor_id, "recruit_pending_removed", discord_id, None, reason)
             return bool(n)
+    finally:
+        conn.close()
+
+
+def mark_recruit_accepted(db_path: str, discord_id: int, actor_id: Optional[int] = None, char_name: str = "") -> None:
+    """Aceptado con un ticket de reclutamiento: arranca la inmunidad de RECRUIT_IMMUNITY_HOURS (queda en la auditoría)."""
+    audit(db_path, actor_id, "recruit_accepted", discord_id, None, f"personaje={char_name}")
+
+
+def immune_recruits(db_path: str, hours: int = RECRUIT_IMMUNITY_HOURS) -> set:
+    """IDs de Discord aceptados por ticket en las últimas `hours` horas: el chequeo automático contra la API no les saca roles."""
+    cutoff = (_now() - timedelta(hours=hours)).isoformat()
+    conn = connect(db_path)
+    try:
+        return {int(r[0]) for r in conn.execute("SELECT DISTINCT target_id FROM albion_link_audit WHERE action='recruit_accepted' "
+                                                 "AND target_id IS NOT NULL AND at>=?", (cutoff,))}
     finally:
         conn.close()
 

@@ -555,6 +555,10 @@ class RegistrationCog(commands.Cog):
             except Exception:
                 pending = set()
             try:
+                pending |= await self.run(rdb.immune_recruits)                                # aceptados hace menos de 24 h: tampoco
+            except Exception:
+                traceback.print_exc()
+            try:
                 for uid in want:
                     m = guild.get_member(uid)
                     if m is not None and not getattr(m, "bot", False) and role not in m.roles:
@@ -1129,6 +1133,7 @@ class RegistrationCog(commands.Cog):
         if not await self.grant_recruit_roles(member, role_id, role_name, name, recruiter.id, extra_role_ids):
             return False, (f"quedó registrado como **{safe}**, pero **no pude darle los roles** "
                            "(revisá que el rol del bot esté por encima de Miembro y de los roles de CTA)."), False
+        await self.run(rdb.mark_recruit_accepted, member.id, recruiter.id, name)      # 24 h de inmunidad: la API de Albion tarda en mostrarlo adentro
         actual = (c.guild if c and self.is_own_guild(c.guild) else None) or self.guild_of_char(name, c.char_id if c else None)
         if in_guild and actual and target and actual.casefold() != target.casefold():
             warn += f"\n⚠️ Lo aceptaste para **{target}**, pero su personaje figura en **{actual}**: se registró según la guild real."
