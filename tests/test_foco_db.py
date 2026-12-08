@@ -80,7 +80,8 @@ class FocoSpecsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fdb.parse_level(bad)
         self.assertEqual(fdb.weapons_of(["Sword", "Leather Hood", "Food", "Bow"]), ["Sword", "Leather Hood", "Bow"])
-        self.assertEqual(len(set(k for k, _b in fdb.SPEC_ITEMS.values())), 26)
+        self.assertEqual(len(set(k for k, _b in fdb.SPEC_ITEMS.values())), 27)
+        self.assertEqual(len(fdb.tree_of("Off-hands")), 18)
 
 
 if __name__ == "__main__":

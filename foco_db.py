@@ -72,7 +72,11 @@ ARMOR_MAIN = {
     "Plate Helmet": ("HEAD_PLATE_SET1", "Soldier Helmet"),
     "Plate Boots": ("SHOES_PLATE_SET1", "Soldier Boots"),
 }
-SPEC_ITEMS = {**WEAPON_MAIN, **ARMOR_MAIN}   # todo lo que tiene spec de crafteo en el ticket
+# Off-hands: una sola opción del ticket con las 3 líneas (escudos, libros y antorchas)
+OFFHAND_MAIN = {
+    "Off-hands": ("OFF_SHIELD", "Shield"),
+}
+SPEC_ITEMS = {**WEAPON_MAIN, **ARMOR_MAIN, **OFFHAND_MAIN}   # todo lo que tiene spec de crafteo en el ticket
 _NUM = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([km]?)$")
 
 
