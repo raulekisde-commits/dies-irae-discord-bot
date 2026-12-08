@@ -52,6 +52,20 @@ class FocoSpecsTests(unittest.TestCase):
         self.assertEqual(fdb.get_specs(self.db, 1), {"MAIN_SWORD": 100, "2H_BOW": 10})
         self.assertEqual(fdb.get_specs(self.db, 2), {})
 
+    def test_linea_de_crafteo(self):
+        txt = fdb.tree_text("Sword", {"2H_CLAYMORE": 80})
+        self.assertTrue(txt.startswith("Broadsword: 0\n"))
+        self.assertIn("Claymore: 80", txt)
+        self.assertEqual(len(fdb.tree_of("Plate Armor")), 9)
+        got = fdb.parse_tree_text("Sword", "Broadsword: 100\nclaymore : 45\n\nOtra cosa: 3\nDual Swords: 0")
+        self.assertEqual(got, {"MAIN_SWORD": 100, "2H_CLAYMORE": 45, "2H_DUALSWORD": 0})
+        for bad in ("Broadsword: 101", "Broadsword: ", "Claymore: mucho"):
+            with self.assertRaises(ValueError):
+                fdb.parse_tree_text("Sword", bad)
+        for item, (main, _b) in fdb.SPEC_ITEMS.items():
+            self.assertEqual(fdb.tree_of(item)[0][0], main, item)
+            self.assertLessEqual(len(fdb.tree_text(item, {k: 100 for k, _n in fdb.tree_of(item)})), 1000, item)
+
     def test_config(self):
         self.assertIsNone(fdb.get_config(self.db, "specs_key"))
         fdb.set_config(self.db, "specs_key", "a" * 16, 9)

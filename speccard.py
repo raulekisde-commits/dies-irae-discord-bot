@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 from PIL import Image, ImageDraw
 
 import buildcard as bc
-from foco_db import SPEC_ITEMS as WEAPON_MAIN
+from foco_db import SPEC_ITEMS as WEAPON_MAIN, tree_of, tree_of
 
 COLS, CELL_W, CELL_H, ICON = 3, 380, 128, 96
 
@@ -44,6 +44,13 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
         d.rounded_rectangle((bx0, by, bx1, by + 10), radius=5, fill=bc.SLOT_BG)
         if level:
             d.rounded_rectangle((bx0, by, bx0 + max(10, int((bx1 - bx0) * level / 100)), by + 10), radius=5, fill=_color(level))
+        others = sorted(((specs[k], n) for k, n in tree_of(weapon) if k != key and specs.get(k)), reverse=True)
+        if others:   # el resto de la línea con spec, de mayor a menor
+            f = bc.font(13)
+            txt = "También: " + ", ".join(f"{n} {lv}" for lv, n in others)
+            while d.textlength(txt, font=f) > x + CELL_W - 18 - tx and len(txt) > 12:
+                txt = txt[:-2] + "…"
+            d.text((tx, y + 104), txt, font=f, fill=bc.MUTED)
     if not weapons:
         d.text((bc.M, 120), "No eligió armas ni armaduras.", font=bc.font(20), fill=bc.MUTED)
     out = io.BytesIO()

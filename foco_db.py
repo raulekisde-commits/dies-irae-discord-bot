@@ -4,6 +4,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from dbutil import connect, utcnow_iso, write_tx
+from foco_specs_data import SPEC_TREE
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS foco_donations (
@@ -218,3 +219,32 @@ def get_config(db_path: str, key: str) -> Optional[str]:
         return r["value"] if r else None
     finally:
         conn.close()
+
+
+def tree_of(item: str) -> List[Tuple[str, str]]:
+    """[(ítem base, nombre)] de toda la línea de crafteo del ítem del ticket (rama main primero)."""
+    main = SPEC_ITEMS[item][0]
+    return SPEC_TREE.get(main) or [(main, SPEC_ITEMS[item][1])]
+
+
+def tree_text(item: str, specs: Dict[str, int]) -> str:
+    """Texto del formulario: una línea 'Nombre: nivel' por ítem de la línea (0 si todavía no tiene spec)."""
+    return "\n".join(f"{name}: {specs.get(key, 0)}" for key, name in tree_of(item))
+
+
+def parse_tree_text(item: str, text: Optional[str]) -> Dict[str, int]:
+    """'Broadsword: 80\nClaymore: 0' -> {ítem base: nivel}. Ignora líneas vacías o de otros ítems; ValueError(línea) si un nivel no sirve."""
+    by_name = {name.lower(): key for key, name in tree_of(item)}
+    out: Dict[str, int] = {}
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        name, sep, val = line.rpartition(":")
+        key = by_name.get(name.strip().lower()) if sep else None
+        if key is None:
+            continue
+        lv = parse_level(val)
+        if lv is None:
+            raise ValueError(line.strip())
+        out[key] = lv
+    return out
