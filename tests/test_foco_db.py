@@ -52,6 +52,12 @@ class FocoSpecsTests(unittest.TestCase):
         self.assertEqual(fdb.get_specs(self.db, 1), {"MAIN_SWORD": 100, "2H_BOW": 10})
         self.assertEqual(fdb.get_specs(self.db, 2), {})
 
+    def test_config(self):
+        self.assertIsNone(fdb.get_config(self.db, "specs_key"))
+        fdb.set_config(self.db, "specs_key", "a" * 16, 9)
+        fdb.set_config(self.db, "specs_key", "b" * 16, 9)
+        self.assertEqual(fdb.get_config(self.db, "specs_key"), "b" * 16)
+
     def test_nivel_y_armas(self):
         self.assertEqual(fdb.parse_level(" 75 "), 75)
         self.assertIsNone(fdb.parse_level(""))

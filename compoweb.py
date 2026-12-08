@@ -251,12 +251,12 @@ def save_builds(db_path: str, builds: Dict[str, dict]) -> None:
         conn.close()
 
 
-def save_crafter_specs(discord_id: int, name: str, specs: Dict[str, int]) -> dict:
+def save_crafter_specs(discord_id: int, name: str, specs: Dict[str, int], key: Optional[str] = None) -> dict:
     """Guarda specs de un jugador en su perfil de crafter de la web de Smogg (RPC bot_set_crafter_specs, migración v15 de la web).
-    Necesita SMOGG_SPECS_KEY: la misma clave cuyo hash está en bot_keys de Supabase."""
-    key = (os.getenv("SMOGG_SPECS_KEY") or "").strip()
+    Clave: SMOGG_SPECS_KEY o, si no está, la cargada con /clave-specs (`key`); su hash tiene que estar en bot_keys de Supabase."""
+    key = (os.getenv("SMOGG_SPECS_KEY") or "").strip() or (key or "").strip()
     if not key:
-        raise WebError("Falta SMOGG_SPECS_KEY en el bot (clave para guardar specs en la web de Smogg).")
+        raise WebError("Falta la clave del bot para la web de Smogg (/clave-specs o SMOGG_SPECS_KEY).")
     return _smogg_post("bot_set_crafter_specs", {"p_key": key, "p_discord_id": str(int(discord_id)),
                                                  "p_name": (name or "")[:40], "p_specs": {k: int(v) for k, v in specs.items()}}) or {}
 

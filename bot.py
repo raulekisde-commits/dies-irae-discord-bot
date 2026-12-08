@@ -1158,7 +1158,8 @@ async def save_foco_specs(member: discord.abc.User, specs: dict) -> str:
     await asyncio.to_thread(_foco_db.set_specs, DB_PATH, member.id, specs)
     try:
         import compoweb
-        await asyncio.to_thread(compoweb.save_crafter_specs, member.id, getattr(member, "display_name", member.name), specs)
+        key = await asyncio.to_thread(_foco_db.get_config, DB_PATH, "specs_key")
+        await asyncio.to_thread(compoweb.save_crafter_specs, member.id, getattr(member, "display_name", member.name), specs, key)
         return ""
     except Exception as exc:
         print(f"[foco] specs a la web de Smogg: {exc!r}")
@@ -2818,6 +2819,20 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         if len(self.weapons) > self.MAX_SPEC_INPUTS:
             extra = "\n📝 Cargá la spec de las demás armas con **Cargar specs** en tu ticket."
         await respond_ephemeral(interaction, "✅ Ticket(s) creado(s): " + " ".join(c.mention for c in created) + extra + warn)
+
+
+@bot.tree.command(name="clave-specs", description="(Admin) Clave del bot para guardar specs en la web de Smogg", guild=GUILD_OBJ)
+@app_commands.default_permissions(administrator=True)
+@app_commands.describe(clave="La misma clave cuyo hash cargaste en bot_keys de Supabase (16 caracteres o más)")
+async def clave_specs(interaction: discord.Interaction, clave: str):
+    if not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.administrator:
+        return await respond_ephemeral(interaction, "❌ Solo administradores.")
+    clave = clave.strip()
+    if len(clave) < 16:
+        return await respond_ephemeral(interaction, "❌ La clave tiene que tener 16 caracteres o más.")
+    await asyncio.to_thread(_foco_db.set_config, DB_PATH, "specs_key", clave, interaction.user.id)
+    extra = "\nOjo: SMOGG_SPECS_KEY está cargada en el host y tiene prioridad." if os.getenv("SMOGG_SPECS_KEY") else ""
+    await respond_ephemeral(interaction, "✅ Clave guardada. Las specs ahora se guardan también en la web de Smogg." + extra)
 
 
 class FocoSpecsModal(discord.ui.Modal, title="Cargar specs"):

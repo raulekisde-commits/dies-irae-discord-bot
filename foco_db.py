@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS foco_specs (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, spec_key)
 );
+-- clave del bot para la web de Smogg (/clave-specs), si no está en SMOGG_SPECS_KEY
+CREATE TABLE IF NOT EXISTS foco_config (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_by INTEGER,
+    updated_at TEXT NOT NULL
+);
 """
 MAX_AMOUNT = 100_000_000
 SPEC_MAX = 120   # igual que la web (PF_SPEC_MAX)
@@ -176,5 +183,25 @@ def get_specs(db_path: str, user_id: int) -> Dict[str, int]:
     try:
         return {r["spec_key"]: int(r["level"]) for r in
                 conn.execute("SELECT spec_key, level FROM foco_specs WHERE user_id=?", (user_id,)).fetchall()}
+    finally:
+        conn.close()
+
+
+def set_config(db_path: str, key: str, value: str, actor_id: int) -> None:
+    conn = _conn(db_path)
+    try:
+        with write_tx(conn):
+            conn.execute("INSERT INTO foco_config(key, value, updated_by, updated_at) VALUES (?,?,?,?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                         (key, value, actor_id, utcnow_iso()))
+    finally:
+        conn.close()
+
+
+def get_config(db_path: str, key: str) -> Optional[str]:
+    conn = _conn(db_path)
+    try:
+        r = conn.execute("SELECT value FROM foco_config WHERE key=?", (key,)).fetchone()
+        return r["value"] if r else None
     finally:
         conn.close()
