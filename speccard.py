@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 from PIL import Image, ImageDraw
 
 import buildcard as bc
-from foco_db import SPEC_MAX, WEAPON_MAIN
+from foco_db import SPEC_ITEMS as WEAPON_MAIN
 
 COLS, CELL_W, CELL_H, ICON = 3, 380, 128, 96
 
@@ -26,7 +26,7 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
     img = Image.new("RGBA", (w, h), bc.BG + (255,))
     d = ImageDraw.Draw(img)
     d.text((bc.M, 30), f"Specs de {player}"[:60], font=bc.font(30, True), fill=bc.TEXT)
-    d.text((bc.M, 70), "Rama main de cada arma · Foco Donor", font=bc.font(16), fill=bc.MUTED)
+    d.text((bc.M, 70), "Rama main de cada arma y armadura · Foco Donor", font=bc.font(16), fill=bc.MUTED)
     for i, weapon in enumerate(weapons):
         key, branch = WEAPON_MAIN[weapon]
         x = bc.M + (i % cols) * (CELL_W + 16)
@@ -45,7 +45,7 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
         if level:
             d.rounded_rectangle((bx0, by, bx0 + max(10, int((bx1 - bx0) * min(level, 100) / 100)), by + 10), radius=5, fill=_color(level))
     if not weapons:
-        d.text((bc.M, 120), "No eligió armas.", font=bc.font(20), fill=bc.MUTED)
+        d.text((bc.M, 120), "No eligió armas ni armaduras.", font=bc.font(20), fill=bc.MUTED)
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()

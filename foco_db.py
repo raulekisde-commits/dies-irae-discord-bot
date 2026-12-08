@@ -59,6 +59,19 @@ WEAPON_MAIN = {
     "Spear": ("MAIN_SPEAR", "Spear"),
     "Holy Staff": ("MAIN_HOLYSTAFF", "Holy Staff"),
 }
+# Armadura del ticket -> (ítem base de la rama main en la web, nombre de esa rama)
+ARMOR_MAIN = {
+    "Leather Jacket": ("ARMOR_LEATHER_SET1", "Mercenary Jacket"),
+    "Leather Hood": ("HEAD_LEATHER_SET1", "Mercenary Hood"),
+    "Leather Shoes": ("SHOES_LEATHER_SET1", "Mercenary Shoes"),
+    "Cloth Cowl": ("HEAD_CLOTH_SET1", "Scholar Cowl"),
+    "Cloth Robe": ("ARMOR_CLOTH_SET1", "Scholar Robe"),
+    "Cloth Sandals": ("SHOES_CLOTH_SET1", "Scholar Sandals"),
+    "Plate Armor": ("ARMOR_PLATE_SET1", "Soldier Armor"),
+    "Plate Helmet": ("HEAD_PLATE_SET1", "Soldier Helmet"),
+    "Plate Boots": ("SHOES_PLATE_SET1", "Soldier Boots"),
+}
+SPEC_ITEMS = {**WEAPON_MAIN, **ARMOR_MAIN}   # todo lo que tiene spec de crafteo en el ticket
 _NUM = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([km]?)$")
 
 
@@ -128,8 +141,8 @@ def top(db_path: str) -> List[Tuple[int, int, int]]:
 
 
 def weapons_of(items: List[str]) -> List[str]:
-    """Las armas (con rama main) entre los ítems elegidos, en el mismo orden."""
-    return [it for it in items if it in WEAPON_MAIN]
+    """Las armas y armaduras (con rama main) entre los ítems elegidos, en el mismo orden."""
+    return [it for it in items if it in SPEC_ITEMS]
 
 
 def parse_level(text: Optional[str]) -> Optional[int]:
