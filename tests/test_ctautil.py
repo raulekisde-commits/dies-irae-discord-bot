@@ -289,6 +289,19 @@ class FillOrderTests(unittest.TestCase):
         self.assertIsNotNone(cu.fill_order_error(s, full, p3, 4, lock_p34=True, dps_last=False))   # moverse deja hueco en la 2
         self.assertIsNone(cu.fill_order_error(s, {}, s[0], 9, lock_p34=True, dps_last=True))
 
+    def test_locked_parties(self):
+        s = self.slots(); p4 = s[6]                         # parties 1-4: cierro solo la 4
+        almost = {"1:1": 1, "1:2": 2, "2:1": 3, "2:2": 4, "3:1": 5}
+        self.assertIsNotNone(cu.fill_order_error(s, almost, p4, 9, locked=[4]))
+        self.assertIsNone(cu.fill_order_error(s, dict(almost, **{"3:2": 6}), p4, 9, locked=[4]))
+        self.assertIsNone(cu.fill_order_error(s, {}, s[4], 9, locked=[4]))       # la 3 queda abierta
+        self.assertEqual(cu.parse_parties("4, 5"), [4, 5]); self.assertEqual(cu.parse_parties("4y5"), [4, 5])
+        self.assertEqual(cu.parse_parties(None), [])
+        with self.assertRaises(ValueError):
+            cu.parse_parties("cuatro")
+        self.assertEqual(cu.locked_parties({"lock_p34": True}), [3, 4])
+        self.assertEqual(cu.parties_text([5, 4]), "Party 4 y 5")
+
     def test_dps_last(self):
         s = self.slots(); p3_dps = s[5]
         self.assertIsNotNone(cu.fill_order_error(s, {"3:1": 1}, p3_dps, 9, lock_p34=False, dps_last=True))
@@ -302,3 +315,6 @@ class FillOrderTests(unittest.TestCase):
             cu.schedule(db, guild_id=1, composition_name="x", minutes=40, title=None, publish_at=at, created_by=1, lock_p34=True, dps_last=True)
             go, _ = cu.take_due(db)
             self.assertEqual((go[0]["lock_p34"], go[0]["dps_last"]), (1, 1))
+            cu.schedule(db, guild_id=1, composition_name="y", minutes=40, title=None, publish_at=at, created_by=1, core_p12=True, locked_parties=[4, 5])
+            go, _ = cu.take_due(db)
+            self.assertEqual((go[0]["core_p12"], cu.parse_parties(go[0]["locked_parties"])), (1, [4, 5]))

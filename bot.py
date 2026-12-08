@@ -4978,8 +4978,9 @@ def cta_instructions_text(run: dict, total: int) -> str:
            if json.loads(run["snapshot_json"]).get("core_p12") and run.get("kind") != "content" else "")
         + (f"• ⏳ Los primeros {CTA_LEGACY_MINUTES} minutos la **Party 1** es solo para el rol Legacy.\n"
            if json.loads(run["snapshot_json"]).get("legacy_first") else "") +
-        ("• 🔒 La **Party 3 y 4** se abren cuando la **Party 1 y 2** estén completas.\n"
-         if json.loads(run["snapshot_json"]).get("lock_p34") else "") +
+        (f"• 🔒 La **{cu.parties_text(cu.locked_parties(json.loads(run['snapshot_json'])))}** se abren cuando las demás parties estén completas "
+         f"(Staff: `!abrirparties` las abre antes).\n"
+         if cu.locked_parties(json.loads(run["snapshot_json"])) else "") +
         ("• ⚔ En la **Party 3 y 4** los **DPS** se habilitan cuando se completen los demás roles de esas parties.\n"
          if json.loads(run["snapshot_json"]).get("dps_last") else "") +
         f"• Las inscripciones cierran <t:{int(closes.timestamp())}:R>.\n"
@@ -6491,6 +6492,7 @@ CTA_VOICE_RE = re.compile(r"^!voice\s*$", re.I)
 CTA_LOCK_RE = re.compile(r"^!(un)?lock\b\s*(.*)$", re.I | re.S)
 CTA_FREE_RE = re.compile(r"^!(no)?libre\b\s*(.*)$", re.I | re.S)
 CTA_FREE_CORE_RE = re.compile(r"^!liberar\s*1\s*y\s*2\s*$", re.I)
+CTA_OPEN_PARTIES_RE = re.compile(r"^!abrirparties?\b\s*(.*)$", re.I | re.S)
 CTA_FLEX_RE = re.compile(r"^!flex\b\s*(.*)$", re.I | re.S)
 
 
@@ -6637,6 +6639,36 @@ async def cta_free_core_parties(message: discord.Message, run: dict):
         print(f"CTA #{rid}: no pude actualizar el panel tras !liberar1y2: {exc}")
     try:
         await message.channel.send("🔓 La **Party 1 y 2** ya no son solo para Core: cualquiera puede anotarse (respetando el rol de cada posición).",
+                                   allowed_mentions=CTA_NO_PINGS)
+    except discord.HTTPException:
+        pass
+
+
+async def cta_open_locked_parties(message: discord.Message, run: dict, arg: str):
+    """«!abrirparties [números]» dentro del hilo: abre las parties cerradas aunque las demás no estén llenas
+    (sin números, todas). Staff, Caller y Council."""
+    if not cta_is_organizer(message.author):
+        return await cta_reply_short(message, "Solo Staff, Caller y Council pueden usar `!abrirparties`.", 8)
+    try:
+        wanted = cu.parse_parties(arg)
+    except ValueError as exc:
+        return await cta_reply_short(message, str(exc), 10)
+    rid = int(run["id"])
+    with db_immediate() as conn:
+        row = conn.execute("SELECT snapshot_json FROM cta_runs WHERE id=?", (rid,)).fetchone()
+        snapshot = json.loads(row[0]) if row else {}
+        locked = cu.locked_parties(snapshot)
+        opened = [p for p in locked if not wanted or p in wanted]
+        if opened:
+            snapshot["lock_p34"] = False
+            snapshot["locked_parties"] = [p for p in locked if p not in opened]
+            conn.execute("UPDATE cta_runs SET snapshot_json=? WHERE id=?", (json.dumps(snapshot, ensure_ascii=False), rid))
+    if not opened:
+        return await cta_reply_short(message, "No hay parties cerradas" + (" con esos números" if wanted and locked else "") + " en esta CTA.", 8)
+    cta_audit(int(run["guild_id"]), message.author.id, "cta_open_locked_parties", rid, ",".join(map(str, opened)))
+    cta_request_board_refresh(rid)
+    try:
+        await message.channel.send(f"🔓 La **{cu.parties_text(opened)}** ya están abiertas: cualquiera puede anotarse aunque las demás no estén llenas.",
                                    allowed_mentions=CTA_NO_PINGS)
     except discord.HTTPException:
         pass
@@ -6813,6 +6845,10 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
     if CTA_FREE_CORE_RE.match((message.content or "").strip()):
         await cta_free_core_parties(message, run)
         return True
+    open_parties = CTA_OPEN_PARTIES_RE.match((message.content or "").strip())
+    if open_parties:
+        await cta_open_locked_parties(message, run, open_parties.group(1))
+        return True
     free_cmd = CTA_FREE_RE.match((message.content or "").strip())
     if free_cmd:
         await cta_role_lock_command(message, run, bool(free_cmd.group(1)), free_cmd.group(2), free=True)
@@ -6948,10 +6984,10 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
     if slot is None:
         await cta_ack_fail(message, f"La posición {number} no existe. Elegí un número del 1 al {total}.")
         return True
-    if snapshot.get("lock_p34") or snapshot.get("dps_last"):
+    if cu.locked_parties(snapshot) or snapshot.get("dps_last"):
         taken = {s["slot_key"]: s["user_id"] for s in cta_get_signups(run_id)}
         order_err = cu.fill_order_error(snapshot["slots"], taken, slot, member.id,
-                                        lock_p34=bool(snapshot.get("lock_p34")), dps_last=bool(snapshot.get("dps_last")))
+                                        locked=cu.locked_parties(snapshot), dps_last=bool(snapshot.get("dps_last")))
         if order_err:
             await cta_reply_short(message, order_err, 12)
             return True
@@ -7095,6 +7131,9 @@ class CTAPanelView(discord.ui.View):
             mine = discord.ui.Button(label="Ver mi build", emoji="🧩", style=discord.ButtonStyle.secondary, custom_id=f"cta:mybuild:{run_id}")
             mine.callback = self.mybuild_callback
             self.add_item(mine)
+            where = discord.ui.Button(label="¿Estoy anotado?", emoji="📌", style=discord.ButtonStyle.secondary, custom_id=f"cta:mysignup:{run_id}")
+            where.callback = self.mysignup_callback
+            self.add_item(where)
         if run_id is not None and not final:
             word = "Contenido" if cta_is_content(int(run_id)) else "CTA"
             fin = discord.ui.Button(label=f"{word} terminado", emoji="🏁", style=discord.ButtonStyle.success, custom_id=f"cta:finish:{run_id}")
@@ -7119,6 +7158,9 @@ class CTAPanelView(discord.ui.View):
 
     async def mybuild_callback(self, interaction: discord.Interaction):
         await cta_show_my_build(interaction, self.run_id)
+
+    async def mysignup_callback(self, interaction: discord.Interaction):
+        await cta_show_my_signup(interaction, self.run_id)
 
     async def finish_callback(self, interaction: discord.Interaction):
         await cta_ask_final(interaction, self.run_id, "finished")
@@ -8353,6 +8395,30 @@ async def cta_send_build(interaction: discord.Interaction, comp: dict, meta: dic
     await interaction.followup.send(embed=emb, ephemeral=True)
 
 
+async def cta_show_my_signup(interaction: discord.Interaction, run_id: Optional[int]):
+    """Botón «¿Estoy anotado?»: dice si quien lo toca está anotado en esta CTA y en qué party/posición."""
+    run = cta_run_get(run_id) if run_id else None
+    if not run:
+        return await interaction.response.send_message("No encontré esta CTA.", ephemeral=True)
+    uid = interaction.user.id
+    rows = db_fetchall("SELECT slot_key FROM cta_signups WHERE cta_id=? AND user_id=?", (run_id, uid))
+    if rows:
+        slots = json.loads(run["snapshot_json"]).get("slots") or []
+        key = str(rows[0]["slot_key"])
+        num = cta_number_of_slot_key(slots, key)
+        slot = cta_slot_by_number(slots, num) if num else None
+        pn = key.split(":", 1)[0]
+        role = f" · {slot['role_name']}" if slot and slot.get("role_name") else ""
+        text = f"✅ Estás anotado en **Party {pn}** · posición **{num or key}**{role}."
+    elif uid in (cu.bomb_list(DB_PATH, run_id) or []):
+        text = "✅ Estás anotado como 💣 **Bomb** (sin party asignada)."
+    elif uid in (cu.cl_list(DB_PATH, run_id) or []):
+        text = "✅ Estás anotado como 🪙 **Combat Looter** (sin party asignada)."
+    else:
+        text = "❌ No estás anotado en esta CTA." + (" Anotate escribiendo el número en el hilo." if run["status"] == "open" else "")
+    await interaction.response.send_message(text, ephemeral=True)
+
+
 async def cta_show_my_build(interaction: discord.Interaction, run_id: Optional[int]):
     """Botón «Ver mi build»: muestra la build de la posición donde se anotó quien lo toca."""
     run = cta_run_get(run_id) if run_id else None
@@ -8424,7 +8490,8 @@ compo_ver_builds.autocomplete("build")(cta_build_autocomplete)
 
 
 async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_override: Optional[str], creator_id: int, *, scheduled: bool = False,
-                      kind: str = "cta", channel=None, lock_p34: bool = False, dps_last: bool = False):
+                      kind: str = "cta", channel=None, lock_p34: bool = False, dps_last: bool = False,
+                      core_p12: bool = False, locked_parties=()):
     """Publica la CTA en el canal fijo de CTA, o en `channel` si se pasa (el /content va donde se mandó el comando). Devuelve (run_id, error_text)."""
     channel_id = channel.id if channel is not None else bs.get("content") if kind == "content" else bs.get("cta")
     channel = channel or guild.get_channel(channel_id)
@@ -8442,8 +8509,9 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
     title = cu.unique_title(base, existing)
     snapshot = cta_snapshot_from_comp(comp)
     snapshot["lock_p34"], snapshot["dps_last"] = bool(lock_p34), bool(dps_last)
+    snapshot["locked_parties"] = sorted({int(p) for p in locked_parties})
     snapshot["reserve_msgs"] = CTA_PANEL_MESSAGES if kind == "cta" else 0
-    snapshot["core_p12"] = kind == "cta"                        # Party 1 y 2 solo para Core hasta «!liberar1y2»
+    snapshot["core_p12"] = kind == "cta" and bool(core_p12)     # Party 1 y 2 solo para Core (opción de /cta) hasta «!liberar1y2»
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         cur = conn.execute("INSERT INTO cta_runs(guild_id,composition_id,composition_name,snapshot_json,channel_id,created_by,created_at,closes_at,status,track,title,kind) VALUES (?,?,?,?,?,?,?,?, 'open', 1, ?, ?)",
                            (guild.id, comp["id"], comp["name"], json.dumps(snapshot, ensure_ascii=False), channel.id, creator_id, now.isoformat(), close_at.isoformat(), title,
@@ -8525,7 +8593,8 @@ async def cta_run_scheduled():
             await send_log(guild, f"⚠️ No pude publicar la CTA programada de <@{d['created_by']}>: {err}")
             continue
         run_id, err = await cta_publish(guild, comp, int(d["minutes"]), d["title"], int(d["created_by"]), scheduled=True,
-                                        lock_p34=bool(d.get("lock_p34")), dps_last=bool(d.get("dps_last")))
+                                        lock_p34=bool(d.get("lock_p34")), dps_last=bool(d.get("dps_last")),
+                                        core_p12=bool(d.get("core_p12")), locked_parties=cu.parse_parties(d.get("locked_parties")))
         if err:
             await send_log(guild, f"⚠️ CTA programada de <@{d['created_by']}>: {err}")
 
@@ -8535,11 +8604,12 @@ async def cta_run_scheduled():
                        tiempo=f"Duración de las inscripciones: HH:MM o minutos (mínimo {CTA_MIN_MINUTES}, por defecto {CTA_DEFAULT_MINUTES} minutos)",
                        titulo="Título (opcional). Por defecto: fecha y hora UTC redondeada del cierre, ej. CTA 31/10 22 UTC",
                        programar="Hora UTC HH:MM para publicarla más tarde con @everyone y @here (opcional)",
-                       cerrar_p34="true = la Party 3 y 4 se abren recién cuando la Party 1 y 2 están completas",
-                       dps_al_final="true = en la Party 3 y 4 los DPS se habilitan cuando el resto de roles de esas parties está completo")
+                       cerrar_parties="Parties cerradas hasta que las demás estén completas, ej: 4,5 (se abren antes con !abrirparties)",
+                       dps_al_final="true = en la Party 3 y 4 los DPS se habilitan cuando el resto de roles de esas parties está completo",
+                       solo_core_p12="true = la Party 1 y 2 son solo para el rol Core (se abren con !liberar1y2). Por defecto false")
 async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Optional[str] = None,
                       titulo: Optional[str] = None, programar: Optional[str] = None,
-                      cerrar_p34: bool = False, dps_al_final: bool = False):
+                      cerrar_parties: Optional[str] = None, dps_al_final: bool = False, solo_core_p12: bool = False):
     if not interaction.guild or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("Este comando solo funciona dentro del servidor.", ephemeral=True)
     if not is_cta_manager(interaction.user):
@@ -8555,6 +8625,16 @@ async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Opt
         return await interaction.response.send_message(err, ephemeral=True)
     if comp.get("content"):
         return await interaction.response.send_message(f"**{comp['name']}** es una composición de content: publicala con `/content`.", ephemeral=True)
+    try:
+        locked = cu.parse_parties(cerrar_parties)
+    except ValueError as exc:
+        return await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+    comp_parties = {int(sl["party_no"]) for sl in comp["slots"]}
+    if any(p not in comp_parties for p in locked):
+        return await interaction.response.send_message(
+            f"❌ La composición solo tiene las parties {', '.join(str(p) for p in sorted(comp_parties))}.", ephemeral=True)
+    if locked and comp_parties <= set(locked):
+        return await interaction.response.send_message("❌ Tiene que quedar al menos una party abierta.", ephemeral=True)
     if programar and programar.strip():
         try:
             at = cu.parse_hhmm_utc(programar)
@@ -8562,14 +8642,14 @@ async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Opt
             return await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
         sid = await asyncio.to_thread(cu.schedule, DB_PATH, guild_id=interaction.guild_id, composition_name=comp["name"], minutes=minutes,
                                       title=" ".join(titulo.split()) if titulo and titulo.strip() else None, publish_at=at, created_by=interaction.user.id,
-                                      lock_p34=cerrar_p34, dps_last=dps_al_final)
+                                      dps_last=dps_al_final, core_p12=solo_core_p12, locked_parties=locked)
         cta_audit(interaction.guild_id, interaction.user.id, "cta_scheduled", None, f"id={sid}; composition={comp['name']}; at={at.isoformat()}")
         return await interaction.response.send_message(
             f"⏰ CTA **{comp['name']}** programada para <t:{int(at.timestamp())}:f> (<t:{int(at.timestamp())}:R>) en <#{bs.get("cta")}>, con @everyone y @here. "
             f"Si el bot está apagado a esa hora, se publica igual al volver (hasta {cu.SCHEDULE_GRACE_SECONDS // 60} min tarde); si no, se descarta.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     run_id, err = await cta_publish(interaction.guild, comp, minutes, titulo, interaction.user.id,
-                                    lock_p34=cerrar_p34, dps_last=dps_al_final)
+                                    dps_last=dps_al_final, core_p12=solo_core_p12, locked_parties=locked)
     if err:
         return await interaction.followup.send(err, ephemeral=True)
     run = cta_run_get(run_id)
@@ -9041,6 +9121,7 @@ HELP_SECTIONS = [
         ("`!libre @Rol` · `!nolibre [@Rol]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: libera un rol de permiso (ej. `!libre @Tank`, también por nombre y varios separados por coma). Cualquiera puede anotarse en posiciones de ese rol aunque no lo tenga. El `!lock` tiene prioridad. Dura hasta `!nolibre @Rol` (o `!nolibre` para todos). `!libre` solo muestra los roles libres."),
         ("`!voice`", "Staff, Caller, Council", "Dentro del hilo de la CTA: quién está en el canal de voz de la CTA sin estar anotado y quién está anotado (posición, Bomb o CL) sin estar en voz."),
         ("`!liberar1y2`", "Staff, Caller, Council", "Dentro del hilo de la CTA: en cada /cta la Party 1 y 2 son solo para el rol Core; esto las abre para todos en esa CTA. Se sigue respetando el rol que pide cada posición (tank, healer, dps…)."),
+        ("`!abrirparties [números]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: abre las parties cerradas con `cerrar_parties` aunque las demás no estén llenas (sin números, todas; ej: `!abrirparties 5`)."),
         ("`!agregartiempo [minutos]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: suma tiempo a la inscripción abierta (10 min si no ponés cuántos; ej: `!agregartiempo 15` o `1h`). Máx. 2 horas por vez."),
         ("`21`", "Todos", "Te anota en la posición 21 (si escribís otro número libre, te cambia)."),
         ("`-21` · `salir`", "Todos", "Te saca de la posición 21 / de donde estés."),
