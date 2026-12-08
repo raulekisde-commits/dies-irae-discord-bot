@@ -26,7 +26,7 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
     img = Image.new("RGBA", (w, h), bc.BG + (255,))
     d = ImageDraw.Draw(img)
     d.text((bc.M, 30), f"Specs de {player}"[:60], font=bc.font(30, True), fill=bc.TEXT)
-    d.text((bc.M, 70), "Rama main de cada arma y armadura · Foco Donor", font=bc.font(16), fill=bc.MUTED)
+    d.text((bc.M, 70), "Spec de crafteo · Foco Donor", font=bc.font(16), fill=bc.MUTED)
     for i, weapon in enumerate(weapons):
         key, branch = WEAPON_MAIN[weapon]
         x = bc.M + (i % cols) * (CELL_W + 16)
@@ -52,7 +52,7 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
                 txt = txt[:-2] + "…"
             d.text((tx, y + 104), txt, font=f, fill=bc.MUTED)
     if not weapons:
-        d.text((bc.M, 120), "No eligió armas ni armaduras.", font=bc.font(20), fill=bc.MUTED)
+        d.text((bc.M, 120), "No eligió armas, armaduras ni off-hands.", font=bc.font(20), fill=bc.MUTED)
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
