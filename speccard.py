@@ -43,7 +43,7 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
         bx0, bx1, by = tx + 90, x + CELL_W - 18, y + 86
         d.rounded_rectangle((bx0, by, bx1, by + 10), radius=5, fill=bc.SLOT_BG)
         if level:
-            d.rounded_rectangle((bx0, by, bx0 + max(10, int((bx1 - bx0) * min(level, 100) / 100)), by + 10), radius=5, fill=_color(level))
+            d.rounded_rectangle((bx0, by, bx0 + max(10, int((bx1 - bx0) * level / 100)), by + 10), radius=5, fill=_color(level))
     if not weapons:
         d.text((bc.M, 120), "No eligió armas ni armaduras.", font=bc.font(20), fill=bc.MUTED)
     out = io.BytesIO()

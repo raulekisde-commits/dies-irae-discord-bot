@@ -60,8 +60,9 @@ class FocoSpecsTests(unittest.TestCase):
 
     def test_nivel_y_armas(self):
         self.assertEqual(fdb.parse_level(" 75 "), 75)
+        self.assertEqual(fdb.parse_level("100"), 100)
         self.assertIsNone(fdb.parse_level(""))
-        for bad in ("121", "-1", "abc", "7.5"):
+        for bad in ("101", "-1", "abc", "7.5"):
             with self.assertRaises(ValueError):
                 fdb.parse_level(bad)
         self.assertEqual(fdb.weapons_of(["Sword", "Leather Hood", "Food", "Bow"]), ["Sword", "Leather Hood", "Bow"])
