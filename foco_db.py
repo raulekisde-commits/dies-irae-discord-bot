@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS foco_config (
 );
 """
 MAX_AMOUNT = 100_000_000
-SPEC_MAX = 120   # igual que la web (PF_SPEC_MAX)
+SPEC_MAX = 100   # spec de Albion: 0 a 100
 # Arma del ticket -> (ítem base de la rama main en la web, nombre de esa rama)
 WEAPON_MAIN = {
     "Nature Staff": ("MAIN_NATURESTAFF", "Nature Staff"),
