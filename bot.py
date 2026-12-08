@@ -5579,21 +5579,24 @@ async def cta_create_track_split(run_id: int):
         claimed = cur.rowcount
         conn.commit()
     if not claimed:
-        return
+        return None
     run = cta_run_get(run_id)
     thread = await cta_get_thread(run)
 
     async def say(text: str):
+        nonlocal result
+        result = text
         if thread is not None:
             try:
                 await thread.send(text, allowed_mentions=CTA_NO_PINGS)
             except Exception:
                 pass
 
+    result = None
     cog = bot.get_cog("SplitsCog")
     if cog is None:
         db_execute("UPDATE cta_runs SET split_state=NULL WHERE id=?", (run_id,))     # se reintenta al reconectar
-        return
+        return "⚠️ El módulo de splits no está cargado: el split se crea cuando vuelva."
     user_ids = [int(r["user_id"]) for r in db_fetchall("SELECT user_id FROM cta_signups WHERE cta_id=? ORDER BY signed_at", (run_id,))]
     is_content = run.get("kind") == "content"
     if not is_content:                                                                  # en /content no cuentan los Bomb
@@ -5615,12 +5618,13 @@ async def cta_create_track_split(run_id: int):
     if split is None:
         db_execute("UPDATE cta_runs SET split_state=0 WHERE id=?", (run_id,))
         await say(f"⚠️ No pude generar el split de esta CTA. {error or ''} Podés crearlo a mano con `/split`.".strip())
-        return
+        return result
     db_execute("UPDATE cta_runs SET split_state=?  WHERE id=?", (int(split.id), run_id))
     cta_audit(int(run["guild_id"]), int(run["created_by"]), "cta_split_created", run_id, f"split={split.id}; anotados={len(user_ids)}")
     link = getattr(msg, "jump_url", None) if msg is not None else None
     await say(f"📊 Generé el split de {'este contenido' if is_content else 'esta CTA'} con **{len(user_ids)}** anotado(s)" + (f": {link}" if link else ".") +
               " No se creó ningún rol. Si te anotás ahora, el organizador decide si te suma al split.")
+    return result
 
 
 STATS_CHANNEL_ID = int(os.getenv("STATS_CHANNEL_ID", str(cu.STATS_CHANNEL_ID)))
@@ -5975,7 +5979,7 @@ async def cta_final_reply(interaction: discord.Interaction, run_id: int, text: s
         await interaction.edit_original_response(content=text, view=None)
 
 
-CTA_CONTENT_LOOT_QUESTION = "💰 ¿Hay loot para splitear en este contenido? (Si no hay, no se crea el split.)"
+CTA_CONTENT_LOOT_QUESTION = "💰 ¿Hay que generar un split de este contenido? Si es sí, te pregunto en qué tab depositaron."
 
 
 class CTAFinishQuestionsView(discord.ui.View):
@@ -6250,11 +6254,27 @@ async def cta_apply_finish_answers(run_id: int, actor_id: int, has_killboard: Op
         notes.append("Sin killboard: no se pide ni se puede cargar.")
     if loot is None:
         notes.append("Sin loot: no se crea el split." if is_content else "Sin loot: no se crea el split ni el panel de combatlog.")
+    elif is_content:                                        # /content: el split se crea ya (antes de borrar el hilo) y se avisa cómo salió
+        return " ".join(notes + [await cta_content_split_now(run_id)])
     else:
-        notes.append(f"Creando el split (tab **{discord.utils.escape_markdown(loot[0])}**, **{discord.utils.escape_markdown(loot[1])}**)"
-                     + ("…" if is_content else " y el panel de combatlog…"))
+        notes.append(f"Creando el split (tab **{discord.utils.escape_markdown(loot[0])}**, **{discord.utils.escape_markdown(loot[1])}**) "
+                     "y el panel de combatlog…")
     cta_spawn(cta_apply_finish_answers_bg(run_id, actor_id, has_killboard, loot))
     return " ".join(notes)
+
+
+async def cta_content_split_now(run_id: int) -> str:
+    """/content: crea el split en el momento y devuelve el resultado para quien lo cerró (el hilo se borra enseguida)."""
+    try:
+        res = await cta_create_track_split(run_id)
+    except Exception as exc:
+        print(f"CTA #{run_id}: error generando el split del content: {exc!r}")
+        res = "⚠️ Falló la creación del split. Podés crearlo a mano con `/split`."
+    if res is None:
+        row = db_fetchall("SELECT split_state FROM cta_runs WHERE id=?", (run_id,))
+        res = ("📊 El split de este contenido ya estaba creado." if row and (row[0]["split_state"] or 0) > 0 else
+               "⚠️ No se generó el split. Podés crearlo a mano con `/split`.")
+    return res
 
 
 async def cta_apply_finish_answers_bg(run_id: int, actor_id: int, has_killboard: Optional[bool], loot: Optional[tuple]) -> None:
