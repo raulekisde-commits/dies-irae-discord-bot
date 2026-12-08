@@ -1,6 +1,7 @@
 """Foco donado: se suma al cerrar como exitoso un ticket de Foco Donor (bot.py, FocoCloseModal) y se muestra en /stats jugador."""
+import json
 import re
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from dbutil import connect, utcnow_iso, write_tx
 
@@ -14,8 +15,43 @@ CREATE TABLE IF NOT EXISTS foco_donations (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_foco_donations_user ON foco_donations(user_id);
+-- último ticket de foco de cada persona (para "¿lo mismo que antes?"); se guarda desde este cambio
+CREATE TABLE IF NOT EXISTS foco_choices (
+    user_id    INTEGER PRIMARY KEY,
+    items      TEXT NOT NULL,                    -- JSON: ["Sword", "Bow"]
+    updated_at TEXT NOT NULL
+);
+-- spec de la rama main de cada arma (copia local; también se manda a la web de Smogg)
+CREATE TABLE IF NOT EXISTS foco_specs (
+    user_id    INTEGER NOT NULL,
+    spec_key   TEXT NOT NULL,                    -- ítem base de la web, ej. MAIN_SWORD
+    level      INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, spec_key)
+);
 """
 MAX_AMOUNT = 100_000_000
+SPEC_MAX = 120   # igual que la web (PF_SPEC_MAX)
+# Arma del ticket -> (ítem base de la rama main en la web, nombre de esa rama)
+WEAPON_MAIN = {
+    "Nature Staff": ("MAIN_NATURESTAFF", "Nature Staff"),
+    "Mace": ("MAIN_MACE", "Mace"),
+    "Fire Staff": ("MAIN_FIRESTAFF", "Fire Staff"),
+    "War Gloves": ("2H_KNUCKLES_SET1", "Brawler Gloves"),
+    "Shapeshifter Staffs": ("2H_SHAPESHIFTER_SET1", "Prowling Staff"),
+    "Sword": ("MAIN_SWORD", "Broadsword"),
+    "Bow": ("2H_BOW", "Bow"),
+    "Arcane Staff": ("MAIN_ARCANESTAFF", "Arcane Staff"),
+    "Crossbow": ("2H_CROSSBOW", "Crossbow"),
+    "Dagger": ("MAIN_DAGGER", "Dagger"),
+    "Cursed Staff": ("MAIN_CURSEDSTAFF", "Cursed Staff"),
+    "Axe": ("MAIN_AXE", "Battleaxe"),
+    "Quarterstaff": ("2H_QUARTERSTAFF", "Quarterstaff"),
+    "Frost Staff": ("MAIN_FROSTSTAFF", "Frost Staff"),
+    "Hammer": ("MAIN_HAMMER", "Hammer"),
+    "Spear": ("MAIN_SPEAR", "Spear"),
+    "Holy Staff": ("MAIN_HOLYSTAFF", "Holy Staff"),
+}
 _NUM = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([km]?)$")
 
 
@@ -80,5 +116,65 @@ def top(db_path: str) -> List[Tuple[int, int, int]]:
         rows = conn.execute("SELECT user_id, SUM(amount) AS t, COUNT(*) AS n FROM foco_donations GROUP BY user_id "
                             "HAVING SUM(amount) > 0 ORDER BY t DESC, n DESC").fetchall()
         return [(int(r["user_id"]), int(r["t"]), int(r["n"])) for r in rows]
+    finally:
+        conn.close()
+
+
+def weapons_of(items: List[str]) -> List[str]:
+    """Las armas (con rama main) entre los ítems elegidos, en el mismo orden."""
+    return [it for it in items if it in WEAPON_MAIN]
+
+
+def parse_level(text: Optional[str]) -> Optional[int]:
+    """'80' → 80. None si está vacío; ValueError si no es un nivel válido (0..SPEC_MAX)."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    if not s.isdigit() or int(s) > SPEC_MAX:
+        raise ValueError(s)
+    return int(s)
+
+
+def save_choice(db_path: str, user_id: int, items: List[str]) -> None:
+    conn = _conn(db_path)
+    try:
+        with write_tx(conn):
+            conn.execute("INSERT INTO foco_choices(user_id, items, updated_at) VALUES (?,?,?) "
+                         "ON CONFLICT(user_id) DO UPDATE SET items=excluded.items, updated_at=excluded.updated_at",
+                         (user_id, json.dumps(list(items)), utcnow_iso()))
+    finally:
+        conn.close()
+
+
+def last_choice(db_path: str, user_id: int) -> List[str]:
+    """Ítems del último ticket de la persona (vacío si nunca abrió uno desde este cambio)."""
+    conn = _conn(db_path)
+    try:
+        r = conn.execute("SELECT items FROM foco_choices WHERE user_id=?", (user_id,)).fetchone()
+        try:
+            return [str(x) for x in json.loads(r["items"])] if r else []
+        except (ValueError, TypeError):
+            return []
+    finally:
+        conn.close()
+
+
+def set_specs(db_path: str, user_id: int, specs: Dict[str, int]) -> None:
+    conn = _conn(db_path)
+    try:
+        with write_tx(conn):
+            for key, level in specs.items():
+                conn.execute("INSERT INTO foco_specs(user_id, spec_key, level, updated_at) VALUES (?,?,?,?) "
+                             "ON CONFLICT(user_id, spec_key) DO UPDATE SET level=excluded.level, updated_at=excluded.updated_at",
+                             (user_id, key, int(level), utcnow_iso()))
+    finally:
+        conn.close()
+
+
+def get_specs(db_path: str, user_id: int) -> Dict[str, int]:
+    conn = _conn(db_path)
+    try:
+        return {r["spec_key"]: int(r["level"]) for r in
+                conn.execute("SELECT spec_key, level FROM foco_specs WHERE user_id=?", (user_id,)).fetchall()}
     finally:
         conn.close()

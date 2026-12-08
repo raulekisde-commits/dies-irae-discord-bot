@@ -33,5 +33,33 @@ class FocoDbTests(unittest.TestCase):
         self.assertEqual(fdb.top(self.db), [(1, 50000, 2), (2, 5000, 1)])
 
 
+class FocoSpecsTests(unittest.TestCase):
+    def setUp(self):
+        fd, self.db = tempfile.mkstemp(suffix=".sqlite3"); os.close(fd)
+
+    def tearDown(self):
+        os.remove(self.db)
+
+    def test_eleccion_anterior(self):
+        self.assertEqual(fdb.last_choice(self.db, 1), [])
+        fdb.save_choice(self.db, 1, ["Sword", "Bow"])
+        fdb.save_choice(self.db, 1, ["Sword", "Bow", "Axe"])
+        self.assertEqual(fdb.last_choice(self.db, 1), ["Sword", "Bow", "Axe"])
+
+    def test_specs(self):
+        fdb.set_specs(self.db, 1, {"MAIN_SWORD": 80, "2H_BOW": 10})
+        fdb.set_specs(self.db, 1, {"MAIN_SWORD": 100})
+        self.assertEqual(fdb.get_specs(self.db, 1), {"MAIN_SWORD": 100, "2H_BOW": 10})
+        self.assertEqual(fdb.get_specs(self.db, 2), {})
+
+    def test_nivel_y_armas(self):
+        self.assertEqual(fdb.parse_level(" 75 "), 75)
+        self.assertIsNone(fdb.parse_level(""))
+        for bad in ("121", "-1", "abc", "7.5"):
+            with self.assertRaises(ValueError):
+                fdb.parse_level(bad)
+        self.assertEqual(fdb.weapons_of(["Sword", "Leather Hood", "Food", "Bow"]), ["Sword", "Bow"])
+
+
 if __name__ == "__main__":
     unittest.main()
