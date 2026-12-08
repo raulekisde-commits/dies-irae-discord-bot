@@ -33,8 +33,8 @@ class KBBase(DiscordBase):
         self.mem = mk(8003, "Mem", [self.r_member])
         c = connect(self.db)
         c.executescript("""CREATE TABLE IF NOT EXISTS cta_runs(id INTEGER PRIMARY KEY, snapshot_json TEXT, status TEXT, final_state TEXT, final_by INTEGER, final_at TEXT,
-                           thread_id INTEGER, stats_channel_id INTEGER, stats_message_id INTEGER, stats_thread_id INTEGER);""")
-        c.execute("INSERT INTO cta_runs(id, snapshot_json, status, final_state, stats_thread_id) VALUES (5, '{\"slots\": []}', 'closed', 'finished', 555)")
+                           thread_id INTEGER, stats_channel_id INTEGER, stats_message_id INTEGER, stats_thread_id INTEGER, has_killboard INTEGER);""")
+        c.execute("INSERT INTO cta_runs(id, snapshot_json, status, final_state, stats_thread_id, has_killboard) VALUES (5, '{\"slots\": []}', 'closed', 'finished', 555, 1)")
         c.close()
         cu.init_positions(self.db); cv.init_schema(self.db); rdb.init_schema(self.db)
         self.cog = run(kc.setup_killboards(self.bot, self.db, GUILD_ID))
@@ -81,6 +81,13 @@ class LoadTests(KBBase):
         d = self.inter(self.mem)
         run(self.cog.borrar.callback(self.cog, d, "1473088481"))
         self.assertIn("Solo el Staff", d.text)
+
+    def test_killboard_solo_al_cerrar_con_si(self):
+        for val, msg in ((None, "se habilita al cerrar la CTA"), (0, "no hubo killboard")):
+            c = connect(self.db); c.execute("UPDATE cta_runs SET has_killboard=? WHERE id=5", (val,)); c.close()
+            i = self.load(self.caller, "1473088480", channel=self.thread)
+            self.assertIn(msg, i.text)
+            self.assertEqual(kb.battles_of_cta(self.db, 5), [])
 
     def test_cta_thread_caller_allowed_and_comparison_staff_only(self):
         c = connect(self.db)
@@ -312,7 +319,7 @@ class PanelYTareaTests(KBBase):
 
     def test_batalla_de_otra_cta_no_se_mueve(self):
         c = connect(self.db)
-        c.execute("INSERT INTO cta_runs(id, snapshot_json, status, final_state, stats_thread_id) VALUES (6, '{\"slots\": []}', 'closed', 'finished', 666)")
+        c.execute("INSERT INTO cta_runs(id, snapshot_json, status, final_state, stats_thread_id, has_killboard) VALUES (6, '{\"slots\": []}', 'closed', 'finished', 666, 1)")
         c.close()
         self.load(self.stf, "1473088480", channel=discord.TextChannel(666, self.guild, "otro"))
         i = self.load(self.stf, "1473088480", channel=self.thread)
