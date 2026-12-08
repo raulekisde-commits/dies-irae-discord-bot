@@ -2,15 +2,18 @@
 del Staff o el Council, taguea en el canal de auditoría a quien no depositó. La lógica está en chestaudit_db.py."""
 import asyncio
 import io
+import time
 import traceback
 from typing import Dict, List, Optional, Tuple
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 import botsettings as bs
 import chestaudit_db as ca
+import lootviewer
 from dbutil import connect
 from killboards import is_staff_or_council
 
@@ -27,6 +30,7 @@ LOG_EXT = (".txt", ".log", ".csv")
 NO_MENTIONS = discord.AllowedMentions.none()
 TAG_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True)
 MAX_ITEMS_PER_LINE = 6
+VIEWER_FIELD = "🔎 Loot faltante"                    # campo del panel público de combatlog con el link del viewer
 CHESTLOG_PREFIX = "📦 Chestlog"                        # así empieza el mensaje del bot en cta_chestlog_upload (bot.py)
 
 
@@ -347,6 +351,48 @@ class ChestAuditCog(commands.Cog):
         entries = to_tag(result, ids)
         view = TagView(self, audit_id, title, entries) if entries else discord.utils.MISSING
         await interaction.followup.send(summary + preview, file=file, view=view, ephemeral=True, allowed_mentions=NO_MENTIONS)
+        return result
+
+    async def viewer_link_to_panel(self, interaction: discord.Interaction, run: dict, result: dict) -> None:
+        """Sube el faltante al AO Loot Logger Viewer y deja el link en el panel público de combatlog de la CTA."""
+        session = getattr(self.bot, "http_session", None)
+        try:
+            if session is None or session.closed:
+                async with aiohttp.ClientSession() as s:
+                    url, n, skipped = await lootviewer.create_link(s, result)
+            else:
+                url, n, skipped = await lootviewer.create_link(session, result)
+        except Exception as exc:
+            traceback.print_exc()
+            return await interaction.followup.send(f"⚠️ No pude generar el link del viewer: {exc}", ephemeral=True)
+        value = (f"[Ver en AO Loot Logger Viewer]({url}) · <t:{int(time.time())}:f>" if url
+                 else f"✅ Nada sin depositar · <t:{int(time.time())}:f>")
+        note = f"\n⚠️ {skipped} ítem(s) sin equivalente en el viewer quedaron afuera." if skipped else ""
+        msg = await self._panel_message(interaction.guild, run)
+        if msg is None:
+            return await interaction.followup.send(f"🔗 {value}{note}\n⚠️ No encontré el panel para dejar el link.", ephemeral=True)
+        emb = msg.embeds[0].copy() if msg.embeds else discord.Embed(title="🧾 Combatlog")
+        for i, f in enumerate(emb.fields):
+            if f.name == VIEWER_FIELD:
+                emb.set_field_at(i, name=VIEWER_FIELD, value=value, inline=False)
+                break
+        else:
+            emb.add_field(name=VIEWER_FIELD, value=value, inline=False)
+        try:
+            await msg.edit(embed=emb)
+        except Exception as exc:
+            print(f"Chest CTA #{run['id']}: no pude editar el panel: {exc!r}")
+            return await interaction.followup.send(f"🔗 {value}{note}\n⚠️ No pude editar el panel.", ephemeral=True)
+        await interaction.followup.send(f"🔗 Link en el panel ({n} ítem(s)): {url or 'nada sin depositar'}{note}", ephemeral=True)
+
+    async def _panel_message(self, guild, run: dict) -> Optional[discord.Message]:
+        if not (run.get("combatlog_channel_id") and run.get("combatlog_message_id")):
+            return None
+        ch = await self._thread(guild, run["combatlog_channel_id"])
+        try:
+            return await ch.fetch_message(int(run["combatlog_message_id"])) if ch is not None else None
+        except Exception:
+            return None
 
     async def audit_from_panel(self, interaction: discord.Interaction, cta_id: int):
         """Botón «Auditar» del panel de combatlog: usa los combatlogs y el chestlog ya subidos a la CTA."""
@@ -360,7 +406,8 @@ class ChestAuditCog(commands.Cog):
         falta = [t for t, ok in (("combatlogs (botón **Subir combatlog**)", files), ("chestlog (botón **Subir chestlog**)", chest)) if not ok]
         if falta:
             return await interaction.followup.send("❌ Todavía no hay " + " ni ".join(falta) + " en esta CTA.", ephemeral=True)
-        await self.audit_and_preview(interaction, run, files, chest)
+        result = await self.audit_and_preview(interaction, run, files, chest)
+        await self.viewer_link_to_panel(interaction, run, result)
 
     @chest.command(name="auditar", description="(Staff/Council) Compara los combatlogs de la CTA con el log del chest")
     @app_commands.describe(archivo="Log del chest (se suma a los subidos con «Subir chestlog»)",
