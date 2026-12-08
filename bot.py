@@ -529,7 +529,7 @@ FOCO_PANEL_DESC = (
     "3️⃣ Presioná **Continuar** y escribí cuánto foco donás (ej: 30000 o 30k).\n"
     "4️⃣ Se abre un ticket privado por cada ciudad que elegiste y se etiqueta a su rol **Crafter**.\n"
     "5️⃣ Un Staff revisa la donación y la aprueba o rechaza.\n\n"
-    "📝 Con **Cargar specs** (acá o en tu ticket) guardás la spec de la rama main de tus armas en la web de Smogg.\n\n"
+    "📝 Con **Cargar specs** (acá o en tu ticket) guardás la spec de la rama main de tus armas y armaduras en la web de Smogg.\n\n"
     f"🎰 **Por cada donación aprobada recibís tiradas del Wujupón (hasta {FOCO_SPINS_MAX}).**"
 )
 # Bioma (ciudad) -> (rol Crafter que se etiqueta, ítems que se craftean ahí)
@@ -1166,7 +1166,7 @@ async def save_foco_specs(member: discord.abc.User, specs: dict) -> str:
         return "\n⚠️ No pude guardarlas en la web de Smogg (quedaron en el bot). Avisale a un administrador."
 
 async def send_foco_spec_card(channel, member: discord.abc.User, weapons: List[str]) -> None:
-    """Manda al canal la imagen con la spec de cada arma de la persona."""
+    """Manda al canal la imagen con la spec de cada arma/armadura de la persona."""
     weapons = _foco_db.weapons_of(weapons)
     if not weapons:
         return
@@ -1179,21 +1179,19 @@ async def send_foco_spec_card(channel, member: discord.abc.User, weapons: List[s
         print(f"[foco] imagen de specs: {exc!r}")
 
 def parse_foco_spec_inputs(inputs: List[tuple]) -> dict:
-    """[(arma, TextInput)] -> {ítem base: nivel}; los vacíos se ignoran. ValueError con el arma si un valor no sirve."""
+    """[(arma/armadura, TextInput)] -> {ítem base: nivel} de todos los ítems de cada línea. ValueError con la línea que no sirve."""
     out = {}
-    for weapon, ti in inputs:
-        try:
-            lv = _foco_db.parse_level(str(ti.value))
-        except ValueError:
-            raise ValueError(weapon)
-        if lv is not None:
-            out[_foco_db.WEAPON_MAIN[weapon][0]] = lv
+    for item, ti in inputs:
+        out.update(_foco_db.parse_tree_text(item, str(ti.value)))
     return out
 
-def foco_spec_input(weapon: str, current: Optional[int]) -> discord.ui.TextInput:
-    branch = _foco_db.WEAPON_MAIN[weapon][1]
-    return discord.ui.TextInput(label=(f"Spec {branch}" if branch == weapon else f"Spec {branch} ({weapon})")[:45], placeholder=f"0 a {_foco_db.SPEC_MAX}",
-                                default=None if current is None else str(current), required=False, max_length=3)
+def foco_spec_error(exc: Exception) -> str:
+    return f"❌ Revisá `{exc}`: cada línea es `Nombre: nivel`, con un nivel de 0 a {_foco_db.SPEC_MAX}."
+
+def foco_spec_input(item: str, specs: dict) -> discord.ui.TextInput:
+    """Un campo por arma/armadura: todos los ítems de su línea de crafteo, uno por línea (0 por defecto)."""
+    return discord.ui.TextInput(label=f"Spec de {item} (0 a {_foco_db.SPEC_MAX})"[:45], style=discord.TextStyle.paragraph,
+                                default=_foco_db.tree_text(item, specs or {}), required=True, max_length=1000)
 
 def safe_foco_channel_name(display_name: str) -> str:
     # pedido: "Apodo - Foco Donor" (en canal, sin espacios -> guiones)
@@ -2716,7 +2714,7 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         self.weapons = _foco_db.weapons_of(items)
         self.spec_inputs = []
         for w in self.weapons[:self.MAX_SPEC_INPUTS]:
-            ti = foco_spec_input(w, (specs or {}).get(_foco_db.WEAPON_MAIN[w][0]))
+            ti = foco_spec_input(w, specs or {})
             self.add_item(ti)
             self.spec_inputs.append((w, ti))
 
@@ -2729,7 +2727,7 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         try:
             new_specs = parse_foco_spec_inputs(self.spec_inputs)
         except ValueError as exc:
-            return await respond_ephemeral(interaction, f"❌ La spec de **{exc}** tiene que ser un número de 0 a {_foco_db.SPEC_MAX}.")
+            return await respond_ephemeral(interaction, foco_spec_error(exc))
 
         guild = interaction.guild
         user_id = interaction.user.id
@@ -2813,11 +2811,11 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         await asyncio.to_thread(_foco_db.save_choice, DB_PATH, user_id, self.items)
         warn = await save_foco_specs(interaction.user, new_specs)
         for channel in created:
-            city_items = [it for it in foco_items_of_topic(parse_foco_topic(channel.topic)) if it in _foco_db.WEAPON_MAIN]
+            city_items = [it for it in foco_items_of_topic(parse_foco_topic(channel.topic)) if it in _foco_db.SPEC_ITEMS]
             await send_foco_spec_card(channel, interaction.user, city_items)
         extra = ""
         if len(self.weapons) > self.MAX_SPEC_INPUTS:
-            extra = "\n📝 Cargá la spec de las demás armas con **Cargar specs** en tu ticket."
+            extra = "\n📝 Cargá la spec de los demás ítems con **Cargar specs** en tu ticket."
         await respond_ephemeral(interaction, "✅ Ticket(s) creado(s): " + " ".join(c.mention for c in created) + extra + warn)
 
 
@@ -2836,14 +2834,14 @@ async def clave_specs(interaction: discord.Interaction, clave: str):
 
 
 class FocoSpecsModal(discord.ui.Modal, title="Cargar specs"):
-    """Spec de la rama main de hasta 5 armas. Se guarda en el bot y en la web de Smogg y se manda la imagen."""
+    """Spec de UNA arma o armadura: todos los ítems de su línea de crafteo. Se guarda en el bot y en la web de Smogg y se manda la imagen."""
     def __init__(self, member: discord.abc.User, weapons: List[str], current: dict, channel=None):
         super().__init__(timeout=600)
         self.member, self.channel = member, channel
-        self.weapons = _foco_db.weapons_of(weapons)[:5]
+        self.weapons = _foco_db.weapons_of(weapons)[:1]
         self.spec_inputs = []
         for w in self.weapons:
-            ti = foco_spec_input(w, current.get(_foco_db.WEAPON_MAIN[w][0]))
+            ti = foco_spec_input(w, current)
             self.add_item(ti)
             self.spec_inputs.append((w, ti))
 
@@ -2851,7 +2849,7 @@ class FocoSpecsModal(discord.ui.Modal, title="Cargar specs"):
         try:
             specs = parse_foco_spec_inputs(self.spec_inputs)
         except ValueError as exc:
-            return await respond_ephemeral(interaction, f"❌ La spec de **{exc}** tiene que ser un número de 0 a {_foco_db.SPEC_MAX}.")
+            return await respond_ephemeral(interaction, foco_spec_error(exc))
         if not specs:
             return await respond_ephemeral(interaction, "❌ No cargaste ninguna spec.")
         await interaction.response.defer(ephemeral=True)
@@ -2867,20 +2865,25 @@ class FocoSpecsModal(discord.ui.Modal, title="Cargar specs"):
 
 
 class FocoSpecsPickView(discord.ui.View):
-    """Panel → Cargar specs: elegir hasta 5 armas y abrir el formulario."""
-    def __init__(self, member: discord.Member, current: dict):
+    """Elegir UNA arma o armadura y abrir su formulario. Panel: un menú de armas y otro de armaduras (máx. 25 opciones por menú).
+    Ticket con varios ítems con spec: un menú con los ítems de ese ticket."""
+    def __init__(self, member: discord.abc.User, current: dict, items: Optional[List[str]] = None, channel=None):
         super().__init__(timeout=300)
-        self.member, self.current = member, current
-        options = [discord.SelectOption(label=w, value=w, description=f"Rama main: {b}"
-                                        + (f" · ahora {current[k]}" if k in current else ""))
-                   for w, (k, b) in _foco_db.WEAPON_MAIN.items()]
-        sel = discord.ui.Select(placeholder="Elegí hasta 5 armas", min_values=1, max_values=5, options=options)
-        sel.callback = self.picked
-        self.sel = sel
-        self.add_item(sel)
+        self.member, self.current, self.channel = member, current, channel
+        groups = ([("un ítem", items)] if items else
+                  [("un arma", list(_foco_db.WEAPON_MAIN)), ("una armadura", list(_foco_db.ARMOR_MAIN))])
+        for name, its in groups:
+            options = [discord.SelectOption(label=w, value=w, description=f"Rama main: {_foco_db.SPEC_ITEMS[w][1]}"
+                                            + (f" · ahora {current[_foco_db.SPEC_ITEMS[w][0]]}" if _foco_db.SPEC_ITEMS[w][0] in current else ""))
+                       for w in its]
+            sel = discord.ui.Select(placeholder=f"Elegí {name}", min_values=1, max_values=1, options=options)
+            sel.callback = self._picked(sel)
+            self.add_item(sel)
 
-    async def picked(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(FocoSpecsModal(self.member, list(self.sel.values), self.current))
+    def _picked(self, sel: discord.ui.Select):
+        async def cb(interaction: discord.Interaction):
+            await interaction.response.send_modal(FocoSpecsModal(self.member, list(sel.values), self.current, channel=self.channel))
+        return cb
 
 
 class FocoRepeatView(discord.ui.View):
@@ -3050,9 +3053,13 @@ class FocoTicketActionView(discord.ui.View):
         info = parse_foco_topic(getattr(interaction.channel, "topic", None))
         weapons = _foco_db.weapons_of(foco_items_of_topic(info))
         if not weapons or not info.get("uid"):
-            return await respond_ephemeral(interaction, "❌ Este ticket no tiene armas para cargar spec.")
+            return await respond_ephemeral(interaction, "❌ Este ticket no tiene armas ni armaduras para cargar spec.")
         member = interaction.guild.get_member(int(info["uid"])) or interaction.user
         current = await asyncio.to_thread(_foco_db.get_specs, DB_PATH, member.id)
+        if len(weapons) > 1:   # se carga de a una arma o armadura: primero se elige cuál
+            return await interaction.response.send_message(
+                "¿De qué arma o armadura querés cargar la spec?", ephemeral=True,
+                view=FocoSpecsPickView(member, current, items=weapons, channel=interaction.channel))
         await interaction.response.send_modal(FocoSpecsModal(member, weapons, current, channel=interaction.channel))
 
     @discord.ui.button(
@@ -3153,7 +3160,7 @@ class FocoPanelView(discord.ui.View):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await respond_ephemeral(interaction, "❌ Solo disponible en el servidor.")
         current = await asyncio.to_thread(_foco_db.get_specs, DB_PATH, interaction.user.id)
-        await interaction.response.send_message("¿De qué armas querés cargar la spec (rama main)?",
+        await interaction.response.send_message("¿De qué arma o armadura querés cargar la spec?",
                                                 view=FocoSpecsPickView(interaction.user, current), ephemeral=True)
 
 # Limpieza si borran el canal manualmente (por si acaso)

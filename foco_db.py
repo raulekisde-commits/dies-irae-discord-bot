@@ -4,6 +4,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from dbutil import connect, utcnow_iso, write_tx
+from foco_specs_data import SPEC_TREE
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS foco_donations (
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS foco_config (
 );
 """
 MAX_AMOUNT = 100_000_000
-SPEC_MAX = 120   # igual que la web (PF_SPEC_MAX)
+SPEC_MAX = 100   # spec de Albion: 0 a 100
 # Arma del ticket -> (ítem base de la rama main en la web, nombre de esa rama)
 WEAPON_MAIN = {
     "Nature Staff": ("MAIN_NATURESTAFF", "Nature Staff"),
@@ -59,6 +60,19 @@ WEAPON_MAIN = {
     "Spear": ("MAIN_SPEAR", "Spear"),
     "Holy Staff": ("MAIN_HOLYSTAFF", "Holy Staff"),
 }
+# Armadura del ticket -> (ítem base de la rama main en la web, nombre de esa rama)
+ARMOR_MAIN = {
+    "Leather Jacket": ("ARMOR_LEATHER_SET1", "Mercenary Jacket"),
+    "Leather Hood": ("HEAD_LEATHER_SET1", "Mercenary Hood"),
+    "Leather Shoes": ("SHOES_LEATHER_SET1", "Mercenary Shoes"),
+    "Cloth Cowl": ("HEAD_CLOTH_SET1", "Scholar Cowl"),
+    "Cloth Robe": ("ARMOR_CLOTH_SET1", "Scholar Robe"),
+    "Cloth Sandals": ("SHOES_CLOTH_SET1", "Scholar Sandals"),
+    "Plate Armor": ("ARMOR_PLATE_SET1", "Soldier Armor"),
+    "Plate Helmet": ("HEAD_PLATE_SET1", "Soldier Helmet"),
+    "Plate Boots": ("SHOES_PLATE_SET1", "Soldier Boots"),
+}
+SPEC_ITEMS = {**WEAPON_MAIN, **ARMOR_MAIN}   # todo lo que tiene spec de crafteo en el ticket
 _NUM = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([km]?)$")
 
 
@@ -128,8 +142,8 @@ def top(db_path: str) -> List[Tuple[int, int, int]]:
 
 
 def weapons_of(items: List[str]) -> List[str]:
-    """Las armas (con rama main) entre los ítems elegidos, en el mismo orden."""
-    return [it for it in items if it in WEAPON_MAIN]
+    """Las armas y armaduras (con rama main) entre los ítems elegidos, en el mismo orden."""
+    return [it for it in items if it in SPEC_ITEMS]
 
 
 def parse_level(text: Optional[str]) -> Optional[int]:
@@ -205,3 +219,32 @@ def get_config(db_path: str, key: str) -> Optional[str]:
         return r["value"] if r else None
     finally:
         conn.close()
+
+
+def tree_of(item: str) -> List[Tuple[str, str]]:
+    """[(ítem base, nombre)] de toda la línea de crafteo del ítem del ticket (rama main primero)."""
+    main = SPEC_ITEMS[item][0]
+    return SPEC_TREE.get(main) or [(main, SPEC_ITEMS[item][1])]
+
+
+def tree_text(item: str, specs: Dict[str, int]) -> str:
+    """Texto del formulario: una línea 'Nombre: nivel' por ítem de la línea (0 si todavía no tiene spec)."""
+    return "\n".join(f"{name}: {specs.get(key, 0)}" for key, name in tree_of(item))
+
+
+def parse_tree_text(item: str, text: Optional[str]) -> Dict[str, int]:
+    """'Broadsword: 80\nClaymore: 0' -> {ítem base: nivel}. Ignora líneas vacías o de otros ítems; ValueError(línea) si un nivel no sirve."""
+    by_name = {name.lower(): key for key, name in tree_of(item)}
+    out: Dict[str, int] = {}
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        name, sep, val = line.rpartition(":")
+        key = by_name.get(name.strip().lower()) if sep else None
+        if key is None:
+            continue
+        lv = parse_level(val)
+        if lv is None:
+            raise ValueError(line.strip())
+        out[key] = lv
+    return out
