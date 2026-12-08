@@ -527,7 +527,7 @@ FOCO_PANEL_DESC = (
     "2️⃣ Elegí qué querés que se craftee con tu foco. Hay un menú por bioma "
     "(Thetford, Lymhurst, Bridgewatch, Martlock y Fort Sterling) y podés elegir ítems de varios.\n"
     "3️⃣ Presioná **Continuar** y escribí cuánto foco donás (ej: 30000 o 30k).\n"
-    "4️⃣ Se abre un ticket privado y se etiqueta al rol **Crafter** de cada bioma que elegiste.\n"
+    "4️⃣ Se abre un ticket privado por cada ciudad que elegiste y se etiqueta a su rol **Crafter**.\n"
     "5️⃣ Un Staff revisa la donación y la aprueba o rechaza.\n\n"
     f"🎰 **Por cada donación aprobada recibís tiradas del Wujupón (hasta {FOCO_SPINS_MAX}).**"
 )
@@ -539,6 +539,14 @@ FOCO_BIOMES = {
     "Bridgewatch": (1577816001788252273, ["Crossbow", "Dagger", "Cursed Staff", "Plate Armor", "Cloth Sandals"]),
     "Martlock": (1577816022814163085, ["Axe", "Quarterstaff", "Frost Staff", "Plate Boots", "Off-hands"]),
     "Fort Sterling": (1577816373541998682, ["Hammer", "Spear", "Holy Staff", "Plate Helmet", "Cloth Robe"]),
+}
+# Ciudad -> categoría de Discord donde se crea su ticket (un canal por ciudad elegida)
+FOCO_CITY_CATEGORY_IDS = {
+    "Lymhurst": 1579726498854600704,
+    "Thetford": 1579726777884872814,
+    "Martlock": 1579726639057608714,
+    "Bridgewatch": 1579727042428149761,
+    "Fort Sterling": 1579727523556622480,
 }
 FOCO_SPINS_LOW_SPEC = 1
 FOCO_SPINS_SPEC = 3
@@ -1160,6 +1168,22 @@ def find_open_foco_channel(guild: discord.Guild, user_id: int) -> Optional[disco
                 return ch
     return None
 
+def find_open_foco_channels(guild: discord.Guild, user_id: int) -> List[discord.TextChannel]:
+    """Todos los tickets de foco abiertos del usuario (uno por ciudad)."""
+    uid_str = str(user_id)
+    return [ch for ch in guild.text_channels
+            if ch.topic and parse_foco_topic(ch.topic).get("uid") == uid_str]
+
+async def close_other_foco_tickets(guild: discord.Guild, user_id: int, keep_id: int, reason: str):
+    """Al cerrar un ticket de foco se cierran los demás abiertos de esa persona."""
+    for other in find_open_foco_channels(guild, user_id):
+        if other.id == keep_id:
+            continue
+        try:
+            await other.delete(reason=reason)
+        except Exception:
+            pass
+
 async def send_foco_log(guild: discord.Guild, message: str):
     target_id = bs.get("foco_log") or bs.get("log")
     channel = guild.get_channel(target_id)
@@ -1173,7 +1197,10 @@ async def send_foco_log(guild: discord.Guild, message: str):
     except Exception:
         pass
 
-def get_foco_category(guild: discord.Guild) -> Optional[discord.CategoryChannel]:
+def get_foco_category(guild: discord.Guild, city: Optional[str] = None) -> Optional[discord.CategoryChannel]:
+    city_cat = discord.utils.get(guild.categories, id=FOCO_CITY_CATEGORY_IDS.get(city or "", 0))
+    if city_cat is not None:
+        return city_cat
     foco_cat_id = FOCO_CATEGORY_ID if FOCO_CATEGORY_ID and FOCO_CATEGORY_ID != 0 else CATEGORY_ID
     return discord.utils.get(guild.categories, id=foco_cat_id)
 
@@ -2648,73 +2675,78 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
         if existing is not None:
             return await respond_ephemeral(interaction, f"❌ Ya tenés un ticket de **Foco Donor** abierto: {existing.mention}")
 
-        category = get_foco_category(guild)
-        if category is None:
+        await interaction.response.defer(ephemeral=True)  # crear varios canales puede pasar los 3 s
+        biomes = foco_biomes_of(self.items)
+        categories = {b: get_foco_category(guild, b) for b in biomes}
+        if any(c is None for c in categories.values()):
             return await respond_ephemeral(
                 interaction,
                 "❌ No encontré la categoría de tickets de Foco Donor. Avisale a un administrador."
             )
 
-        # Crear canal
         display_name = interaction.user.display_name
-        channel_name = safe_foco_channel_name(display_name)
-
         bot_member = guild.get_member(bot.user.id) if bot.user else None
         staff_role = guild.get_role(STAFF_ROLE_ID)
-
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(view_channel=False),
-            interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True),
-        }
-        if staff_role:
-            overwrites[staff_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
-        if bot_member:
-            overwrites[bot_member] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)
-
-        # Rol Crafter de cada bioma distinto: se etiqueta y tiene que poder ver el canal.
-        biomes = foco_biomes_of(self.items)
-        crafter_roles = [r for r in (guild.get_role(FOCO_BIOMES[b][0]) for b in biomes) if r is not None]
-        for role in crafter_roles:
-            overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
-
-        topic = make_foco_topic(user_id, str(self.foco.value), self.items)
-
-        try:
-            channel = await guild.create_text_channel(
-                name=channel_name,
-                category=category,
-                overwrites=overwrites,
-                topic=topic
-            )
-        except discord.Forbidden:
-            return await respond_ephemeral(interaction, "❌ No tengo permisos para crear canales ni configurar sus permisos.")
-        except Exception:
-            return await respond_ephemeral(interaction, "❌ No pude crear el canal del ticket.")
-
-        active_foco_tickets[user_id] = channel.id
-
-        # Mensaje inicial en el canal
         chosen = set(self.items)
-        lines = [f"**{b}:** " + ", ".join(it for it in FOCO_BIOMES[b][1] if it in chosen) for b in biomes]
-        embed = discord.Embed(
-            title="💠 Foco Donor",
-            description=(
-                f"**Foco a donar:** `{self.foco.value}`\n\n"
-                "**Quiere craftear:**\n" + "\n".join(lines) + "\n\n"
-                "Un Staff va a revisar tu donación."
-            ),
-            color=discord.Color.blurple()
-        )
-        embed.set_footer(text="Smogg Foco Donor System")
+        created: List[discord.TextChannel] = []
 
-        await channel.send(
-            content=" ".join([interaction.user.mention] + [r.mention for r in crafter_roles]),
-            embed=embed,
-            view=FocoTicketActionView(),
-            allowed_mentions=discord.AllowedMentions(users=True, roles=crafter_roles, everyone=False),
-        )
+        # Un canal por ciudad, en la categoría de esa ciudad
+        for biome in biomes:
+            city_items = [it for it in FOCO_BIOMES[biome][1] if it in chosen]
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+            }
+            if staff_role:
+                overwrites[staff_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+            if bot_member:
+                overwrites[bot_member] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)
+            # Rol Crafter de la ciudad: se etiqueta y tiene que poder ver el canal.
+            crafter_roles = [r for r in [guild.get_role(FOCO_BIOMES[biome][0])] if r is not None]
+            for role in crafter_roles:
+                overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
 
-        await respond_ephemeral(interaction, f"✅ Ticket creado: {channel.mention}")
+            channel_name = safe_foco_channel_name(f"{display_name}-{biome}")
+            topic = make_foco_topic(user_id, str(self.foco.value), city_items)
+
+            try:
+                channel = await guild.create_text_channel(
+                    name=channel_name,
+                    category=categories[biome],
+                    overwrites=overwrites,
+                    topic=topic
+                )
+            except discord.Forbidden:
+                await close_other_foco_tickets(guild, user_id, 0, "Foco donor: falló la creación de tickets")
+                return await respond_ephemeral(interaction, "❌ No tengo permisos para crear canales ni configurar sus permisos.")
+            except Exception:
+                await close_other_foco_tickets(guild, user_id, 0, "Foco donor: falló la creación de tickets")
+                return await respond_ephemeral(interaction, "❌ No pude crear el canal del ticket.")
+
+            created.append(channel)
+            active_foco_tickets[user_id] = channel.id
+
+            embed = discord.Embed(
+                title=f"💠 Foco Donor · {biome}",
+                description=(
+                    f"**Foco a donar:** `{self.foco.value}`\n\n"
+                    f"**Quiere craftear ({biome}):** " + ", ".join(city_items) + "\n\n"
+                    "Un Staff va a revisar tu donación."
+                    + ("\nAl cerrar este ticket se cierran también los demás tickets de foco de esta persona."
+                       if len(biomes) > 1 else "")
+                ),
+                color=discord.Color.blurple()
+            )
+            embed.set_footer(text="Smogg Foco Donor System")
+
+            await channel.send(
+                content=" ".join([interaction.user.mention] + [r.mention for r in crafter_roles]),
+                embed=embed,
+                view=FocoTicketActionView(),
+                allowed_mentions=discord.AllowedMentions(users=True, roles=crafter_roles, everyone=False),
+            )
+
+        await respond_ephemeral(interaction, "✅ Ticket(s) creado(s): " + " ".join(c.mention for c in created))
 
 class FocoSpecView(discord.ui.View):
     """Al cerrar exitoso: quien cierra elige si el crafter fue de baja spec (1 tirada) o con spec (3)."""
@@ -2817,6 +2849,8 @@ class FocoCloseModal(discord.ui.Modal, title="Cerrar donación de foco"):
                 pass
             active_foco_tickets.pop(member.id, None)
 
+        await close_other_foco_tickets(interaction.guild, int(uid), ch.id,
+                                       f"Foco donor: cerrado junto con {ch.name} por {interaction.user}")
         try:
             await ch.delete(reason=f"Foco donor ticket cerrado exitoso por {interaction.user}")
         except Exception:
@@ -2894,6 +2928,8 @@ class FocoTicketActionView(discord.ui.View):
 
             active_foco_tickets.pop(member.id, None)
 
+        await close_other_foco_tickets(interaction.guild, int(uid), ch.id,
+                                       f"Foco donor: cerrado junto con {ch.name} por {interaction.user}")
         try:
             await ch.delete(reason=f"Foco donor ticket rechazado por {interaction.user}")
         except Exception:
