@@ -251,6 +251,16 @@ def save_builds(db_path: str, builds: Dict[str, dict]) -> None:
         conn.close()
 
 
+def save_crafter_specs(discord_id: int, name: str, specs: Dict[str, int]) -> dict:
+    """Guarda specs de un jugador en su perfil de crafter de la web de Smogg (RPC bot_set_crafter_specs, migración v15 de la web).
+    Necesita SMOGG_SPECS_KEY: la misma clave cuyo hash está en bot_keys de Supabase."""
+    key = (os.getenv("SMOGG_SPECS_KEY") or "").strip()
+    if not key:
+        raise WebError("Falta SMOGG_SPECS_KEY en el bot (clave para guardar specs en la web de Smogg).")
+    return _smogg_post("bot_set_crafter_specs", {"p_key": key, "p_discord_id": str(int(discord_id)),
+                                                 "p_name": (name or "")[:40], "p_specs": {k: int(v) for k, v in specs.items()}}) or {}
+
+
 def fetch_smogg_comp(token: str, db_path: Optional[str] = None) -> dict:
     """1 consulta a la web de Smogg. Las builds vienen completas y quedan en la caché del bot (para «ver build» sin volver a consultar)."""
     data = _smogg_post("bd_shared_comp", {"p_token": token})
