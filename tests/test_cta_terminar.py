@@ -37,8 +37,10 @@ class CTATerminarFuente(unittest.TestCase):
         self.assertIn("async def on_timeout(self):", self.src.split("class CTAFinishQuestionsView", 1)[1].split("\nclass ", 1)[0])
 
     def test_killboard_bloqueado(self):
-        self.assertIn("def _no_killboard(", self.kb)
-        self.assertIn('cta.get("has_killboard") == 0', self.kb)
+        self.assertIn("def _kb_answer(", self.kb)
+        self.assertIn('kb_block_reason(cta.get("has_killboard"))', self.kb)
+        self.assertIn("StatsPanelView(kb_cog, kb_enabled=False)", self.src)          # panel nuevo: killboard deshabilitado
+        self.assertIn("StatsPanelView(self, kb_enabled=answer == 1)", self.kb)       # al cerrar con «sí» se habilita
 
     def test_cta_sin_compos_de_content(self):
         self.assertIn('if comp.get("content"):\n        return await interaction.response.send_message(f"**{comp[\'name\']}** es una composición de content', self.src)

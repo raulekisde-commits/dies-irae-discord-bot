@@ -6285,6 +6285,7 @@ async def cta_apply_finish_answers_bg(run_id: int, actor_id: int, has_killboard:
                 await cog.cancel_by_prefix(f"cta:{run_id}:killboard", actor_id, "No hubo killboard")
             except Exception as exc:
                 print(f"CTA #{run_id}: no pude cancelar la tarea del killboard: {exc!r}")
+    if has_killboard is not None:                         # habilita (sí) o marca «No hubo» (no) en el panel de stats
         kb_cog = bot.get_cog("KillboardCog")
         if kb_cog is not None:
             try:
@@ -6353,7 +6354,7 @@ async def cta_create_stats_panel(run: dict, actor_id: int) -> str:
     emb = discord.Embed(title=f"📊 {title}", color=discord.Color(0x5865F2),
                         description=f"Composición: **{run['composition_name']}**\nInscripción cerrada · <t:{int(datetime.now(timezone.utc).timestamp())}:f>")
     emb.add_field(name="👥 Anotados", value=str(len(people)), inline=True)
-    emb.add_field(name="🗡️ Killboard", value="⏳ Sin cargar", inline=True)
+    emb.add_field(name="🗡️ Killboard", value="🔒 Al cerrar la CTA", inline=True)
     emb.add_field(name="📋 Conectados", value="⏳ Sin cargar", inline=True)
     emb.add_field(name="🚫 Skippers", value="—", inline=True)
     emb.add_field(name="🎭 Posiciones", value=roles_text[:1000], inline=False)
@@ -6362,7 +6363,7 @@ async def cta_create_stats_panel(run: dict, actor_id: int) -> str:
     try:
         import killboards as _kbm
         kb_cog = bot.get_cog("KillboardCog")
-        panel_view = _kbm.StatsPanelView(kb_cog) if kb_cog is not None else None
+        panel_view = _kbm.StatsPanelView(kb_cog, kb_enabled=False) if kb_cog is not None else None
         msg = await ch.send(embed=emb, view=panel_view, allowed_mentions=CTA_NO_PINGS) if panel_view else await ch.send(embed=emb, allowed_mentions=CTA_NO_PINGS)
         thread = await msg.create_thread(name=f"Stats {title}"[:100], auto_archive_duration=10080)
     except Exception as exc:

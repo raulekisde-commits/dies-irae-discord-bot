@@ -240,16 +240,25 @@ class ConfirmDeleteView(discord.ui.View):
             await self.cog.refresh_stats_panel(int(row["cta_id"]))
 
 
-def _no_killboard(db_path: str, cta_id: int) -> bool:
-    """True si al terminar la CTA se respondió que no hubo killboard."""
+def _kb_answer(db_path: str, cta_id: int) -> Optional[int]:
+    """Respuesta al terminar la CTA: 1 = hubo killboard, 0 = no hubo, None = todavía no se cerró (o no se respondió)."""
     conn = connect(db_path)
     try:
         r = conn.execute("SELECT has_killboard FROM cta_runs WHERE id=?", (cta_id,)).fetchone()
-        return bool(r) and r["has_killboard"] == 0
+        return None if not r or r["has_killboard"] is None else int(r["has_killboard"])
     except Exception:
-        return False
+        return None
     finally:
         conn.close()
+
+
+def kb_block_reason(answer: Optional[int]) -> Optional[str]:
+    """El killboard de una CTA solo se carga si al cerrarla se respondió que hubo. Devuelve el motivo si no se puede."""
+    if answer == 1:
+        return None
+    if answer == 0:
+        return "🚫 Al terminar esta CTA se indicó que no hubo killboard: no se carga."
+    return "🔒 El killboard se habilita al cerrar la CTA, si se indica que hubo killboard."
 
 
 def cta_of_panel_message(db_path: str, message_id: int) -> Optional[dict]:
@@ -279,9 +288,10 @@ class KillboardModal(discord.ui.Modal, title="Cargar killboard"):
 
 class StatsPanelView(discord.ui.View):
     """Botones del panel de stats de cada CTA (persistentes: sobreviven a los reinicios)."""
-    def __init__(self, cog: "KillboardCog"):
+    def __init__(self, cog: "KillboardCog", kb_enabled: bool = True):
         super().__init__(timeout=None)
         self.cog = cog
+        self.load_kb.disabled = not kb_enabled       # se habilita al cerrar la CTA si hubo killboard
 
     async def _cta(self, interaction: discord.Interaction) -> Optional[dict]:
         if not is_loader_in_cta(interaction.user):
@@ -296,8 +306,9 @@ class StatsPanelView(discord.ui.View):
     async def load_kb(self, interaction: discord.Interaction, button: discord.ui.Button):
         cta = await self._cta(interaction)
         if cta:
-            if cta.get("has_killboard") == 0:
-                return await _say(interaction, "🚫 Al terminar esta CTA se indicó que no hubo killboard: no se carga.")
+            reason = kb_block_reason(cta.get("has_killboard"))
+            if reason:
+                return await _say(interaction, reason)
             await interaction.response.send_modal(KillboardModal(self.cog, int(cta["id"])))
 
     @discord.ui.button(label="Cargar conectados", emoji="📋", style=discord.ButtonStyle.secondary, custom_id="kbpanel:online")
@@ -369,8 +380,10 @@ class KillboardCog(commands.Cog):
     async def do_load(self, interaction: discord.Interaction, cta_id: Optional[int], enlaces: str, me=None):
         """Carga los killboards (comando /killboard cargar o botón del panel de stats). Los permisos se chequean antes."""
         me = me or interaction.user
-        if cta_id is not None and await self.run(_no_killboard, cta_id):
-            return await _say(interaction, "🚫 Al terminar esta CTA se indicó que no hubo killboard: no se carga.")
+        if cta_id is not None:
+            reason = kb_block_reason(await self.run(_kb_answer, cta_id))
+            if reason:
+                return await _say(interaction, reason)
         ids = parse_ids(enlaces)
         if not ids:
             return await _say(interaction, "❌ No encontré ningún ID de batalla en lo que mandaste.")
@@ -846,8 +859,9 @@ class KillboardCog(commands.Cog):
         if not run or not run["stats_message_id"]:
             return
         n = len(await self.run(kb.battles_of_cta, cta_id))
+        answer = await self.run(_kb_answer, cta_id)
         value = (f"✅ Cargado ({n} batalla{'s' if n != 1 else ''})" if n else
-                 "🚫 No hubo" if await self.run(_no_killboard, cta_id) else "⏳ Sin cargar")
+                 "🚫 No hubo" if answer == 0 else "⏳ Sin cargar" if answer == 1 else "🔒 Al cerrar la CTA")
         online = await self.run(kb.online_of_cta, cta_id)
         online_value = f"✅ {len(online)} conectados" if online else "⏳ Sin cargar"
         if online and n:
@@ -865,7 +879,7 @@ class KillboardCog(commands.Cog):
                     emb.set_field_at(i, name=f.name, value=online_value, inline=f.inline)
                 elif f.name.startswith("🚫"):
                     emb.set_field_at(i, name=f.name, value=skips_value, inline=f.inline)
-            await msg.edit(embed=emb, allowed_mentions=NO_MENTIONS)
+            await msg.edit(embed=emb, view=StatsPanelView(self, kb_enabled=answer == 1), allowed_mentions=NO_MENTIONS)
         except Exception as exc:
             print(f"CTA #{cta_id}: no pude actualizar el panel de stats: {exc!r}")
 
