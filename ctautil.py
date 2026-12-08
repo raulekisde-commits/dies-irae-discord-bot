@@ -106,17 +106,39 @@ def is_dps_slot(slot) -> bool:
     return (slot.get("role_name") or "").strip().casefold() == "dps"
 
 
-def fill_order_error(slots, taken: dict, slot, user_id: int, *, lock_p34: bool, dps_last: bool) -> Optional[str]:
+def parties_text(parties) -> str:
+    """[3, 4] -> «Party 3 y 4»; [4] -> «Party 4»; [2, 3, 4] -> «Party 2, 3 y 4»."""
+    ps = [str(p) for p in sorted({int(p) for p in parties})]
+    return "Party " + (ps[0] if len(ps) == 1 else ", ".join(ps[:-1]) + " y " + ps[-1])
+
+
+def parse_parties(text: Optional[str]) -> List[int]:
+    """«3,4» / «4 5» / «4y5» -> [3, 4] / [4, 5]. Lanza ValueError con mensaje listo si hay algo que no es número."""
+    parts = [p for p in re.split(r"[\s,;/y]+", (text or "").strip(), flags=re.I) if p]
+    if not all(p.isdigit() and 1 <= int(p) <= 25 for p in parts):
+        raise ValueError("No entendí las parties. Escribí los números separados por coma o espacio, ej: `4,5`.")
+    return sorted({int(p) for p in parts})
+
+
+def locked_parties(snapshot: dict) -> List[int]:
+    """Parties cerradas hasta que las demás se llenen. `lock_p34` es el formato viejo (Party 3 y 4)."""
+    out = {int(p) for p in (snapshot.get("locked_parties") or [])}
+    if snapshot.get("lock_p34"):
+        out |= set(LATE_PARTIES)
+    return sorted(out)
+
+
+def fill_order_error(slots, taken: dict, slot, user_id: int, *, lock_p34: bool = False, dps_last: bool = False,
+                     locked=()) -> Optional[str]:
     """`taken` = {slot_key: user_id}. La plaza actual de `user_id` cuenta como libre (si se mueve, la deja vacía).
-    lock_p34: Party 3 y 4 cerradas hasta que la 1 y la 2 estén completas.
+    locked: parties cerradas hasta que todas las demás parties estén completas (lock_p34 = Party 3 y 4).
     dps_last: en Party 3 y 4, los DPS se habilitan cuando el resto de roles de esas parties está completo."""
     party = int(slot["party_no"])
-    if party not in LATE_PARTIES:
-        return None
+    locked = {int(p) for p in locked} | (set(LATE_PARTIES) if lock_p34 else set())
     occupied = {k for k, u in taken.items() if int(u) != int(user_id)}
-    if lock_p34 and any(slot_key(s) not in occupied for s in slots if int(s["party_no"]) in EARLY_PARTIES):
-        return "🔒 La **Party 3 y 4** se abren cuando la **Party 1 y 2** estén completas. Anotate en una posición libre de la 1 o la 2."
-    if dps_last and is_dps_slot(slot):
+    if party in locked and any(slot_key(s) not in occupied for s in slots if int(s["party_no"]) not in locked):
+        return f"🔒 La **{parties_text(locked)}** se abren cuando las demás parties estén completas. Anotate en una posición libre de otra party."
+    if dps_last and party in LATE_PARTIES and is_dps_slot(slot):
         missing = [s for s in slots if int(s["party_no"]) in LATE_PARTIES and not is_dps_slot(s) and slot_key(s) not in occupied]
         if missing:
             return (f"🔒 En la **Party 3 y 4** los **DPS** se habilitan cuando se completen los demás roles "
@@ -144,22 +166,25 @@ def init_schedule(db_path: str) -> None:
     try:
         conn.executescript(SCHEMA)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(cta_scheduled)")}
-        for col in ("lock_p34", "dps_last"):
+        for col in ("lock_p34", "dps_last", "core_p12"):
             if col not in cols:
                 conn.execute(f"ALTER TABLE cta_scheduled ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+        if "locked_parties" not in cols:
+            conn.execute("ALTER TABLE cta_scheduled ADD COLUMN locked_parties TEXT")
         conn.commit()
     finally:
         conn.close()
 
 
 def schedule(db_path: str, *, guild_id: int, composition_name: str, minutes: int, title: Optional[str], publish_at: datetime,
-             created_by: int, lock_p34: bool = False, dps_last: bool = False) -> int:
+             created_by: int, lock_p34: bool = False, dps_last: bool = False, core_p12: bool = False, locked_parties=()) -> int:
     conn = connect(db_path)
     try:
         with write_tx(conn):
-            cur = conn.execute("INSERT INTO cta_scheduled(guild_id, composition_name, minutes, title, publish_at, created_by, lock_p34, dps_last) VALUES (?,?,?,?,?,?,?,?)",
+            cur = conn.execute("INSERT INTO cta_scheduled(guild_id, composition_name, minutes, title, publish_at, created_by, lock_p34, dps_last, core_p12, locked_parties) VALUES (?,?,?,?,?,?,?,?,?,?)",
                                (guild_id, composition_name, minutes, title, publish_at.astimezone(timezone.utc).isoformat(), created_by,
-                                int(bool(lock_p34)), int(bool(dps_last))))
+                                int(bool(lock_p34)), int(bool(dps_last)), int(bool(core_p12)),
+                                ",".join(str(int(p)) for p in locked_parties) or None))
             return int(cur.lastrowid)
     finally:
         conn.close()
