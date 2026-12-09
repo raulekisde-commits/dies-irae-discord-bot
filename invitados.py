@@ -75,7 +75,7 @@ INFO_TEXTS = {
                  "• Los splits de las CTA se hacen y se publican en <#1558630638066602094> (canal de splits): ahí podés ver cada reparto, quiénes participaron y cuánto le tocó a cada uno.\n\n"
                  "**Guild Shop**\n"
                  "• Podés comprar ítems en el **Guild Shop** con un **10% de descuento**: creás un ticket desde el panel del shop y un Seller te atiende.\n"
-                 "• Con un 🎟️ **ticket de descuento** de Wujupón (**15%** o **20%** hasta 20M, **30%** hasta 35M) esa compra tiene más descuento: "
+                 "• Con un 🎟️ **ticket de descuento** de Wujupón (**15%** o **25%** hasta 10M, **30%** hasta 20M) esa compra tiene más descuento: "
                  "el bot te pregunta al abrir el ticket.\n\n"
                  "**Cambiar tu balance**\n"
                  "• Si querés cambiar tu balance (por ejemplo canjearlo), hacelo en <#1565241897277067375>."),

@@ -1,4 +1,4 @@
-"""Tickets de descuento de Wujupón en el Guild Shop: 20 % hasta 20M y 30 % hasta 35M (el resto al 10 %).
+"""Tickets de descuento del Guild Shop: 15 % y 25 % hasta 10M, 30 % hasta 20M (el resto al 10 %); 2 diarios de 25 % para el Core.
 
 Lógica con SQLite real y capa de Discord con el stub (sin red).
 """
@@ -22,27 +22,26 @@ T15, T20, T30 = "shop_discount_15", "shop_discount", "shop_discount_30"
 
 
 class OfferMathTests(unittest.TestCase):
-    def test_20_hasta_20m(self):
-        self.assertEqual(gdb.offer_with_ticket(10_000_000, T20), (2000, 8_000_000))
-        self.assertEqual(gdb.offer_with_ticket(20_000_000, T20), (2000, 16_000_000))
-        bp, net = gdb.offer_with_ticket(40_000_000, T20)                # 20M al 20 % + 20M al 10 %
-        self.assertEqual(net, 16_000_000 + 18_000_000)
-        self.assertEqual(bp, 1500)
+    def test_25_hasta_10m(self):
+        self.assertEqual(gdb.offer_with_ticket(10_000_000, T20), (2500, 7_500_000))
+        bp, net = gdb.offer_with_ticket(20_000_000, T20)                # 10M al 25 % + 10M al 10 %
+        self.assertEqual(net, 7_500_000 + 9_000_000)
+        self.assertEqual(bp, 1750)
 
-    def test_30_hasta_35m(self):
-        self.assertEqual(gdb.offer_with_ticket(35_000_000, T30), (3000, 24_500_000))
-        bp, net = gdb.offer_with_ticket(45_000_000, T30)                # 35M al 30 % + 10M al 10 %
-        self.assertEqual(net, 24_500_000 + 9_000_000)
+    def test_30_hasta_20m(self):
+        self.assertEqual(gdb.offer_with_ticket(20_000_000, T30), (3000, 14_000_000))
+        bp, net = gdb.offer_with_ticket(30_000_000, T30)                # 20M al 30 % + 10M al 10 %
+        self.assertEqual(net, 14_000_000 + 9_000_000)
 
-    def test_15_hasta_20m(self):
-        self.assertEqual(gdb.offer_with_ticket(20_000_000, T15), (1500, 17_000_000))
-        bp, net = gdb.offer_with_ticket(30_000_000, T15)                # 20M al 15 % + 10M al 10 %
-        self.assertEqual(net, 17_000_000 + 9_000_000)
+    def test_15_hasta_10m(self):
+        self.assertEqual(gdb.offer_with_ticket(10_000_000, T15), (1500, 8_500_000))
+        bp, net = gdb.offer_with_ticket(20_000_000, T15)                # 10M al 15 % + 10M al 10 %
+        self.assertEqual(net, 8_500_000 + 9_000_000)
 
     def test_etiquetas(self):
-        self.assertEqual(gdb.ticket_label(T15), "15% hasta 20,000,000")
-        self.assertEqual(gdb.ticket_label(T20), "20% hasta 20,000,000")
-        self.assertEqual(gdb.ticket_label(T30), "30% hasta 35,000,000")
+        self.assertEqual(gdb.ticket_label(T15), "15% hasta 10,000,000")
+        self.assertEqual(gdb.ticket_label(T20), "25% hasta 10,000,000")
+        self.assertEqual(gdb.ticket_label(T30), "30% hasta 20,000,000")
 
 
 class _Harness(tg.ShopDiscordTests):
@@ -82,7 +81,8 @@ class TicketDescuentoTests(_Harness):
         q = self.question(ch)
         ids = [c.custom_id for c in q.view.children]
         self.assertEqual(ids, ["gshop:ticket_use30", "gshop:ticket_skip"])
-        self.assertIn("30% hasta 35,000,000", q.content)
+        self.assertIn("30% hasta 20,000,000", q.content)
+        self.assertIn("rol main", q.content)
 
     def test_boton_del_ticket_15(self):
         self.give(T15)
@@ -90,7 +90,7 @@ class TicketDescuentoTests(_Harness):
         q = self.question(ch)
         self.assertEqual([c.custom_id for c in q.view.children], ["gshop:ticket_use15", "gshop:ticket_skip"])
 
-    def test_ticket_20_hasta_20m(self):
+    def test_ticket_25_hasta_10m(self):
         cid = self.give(T20)
         self.fund(self.buyer, 100_000_000)
         ch, _ = self.open_ticket()
@@ -100,10 +100,10 @@ class TicketDescuentoTests(_Harness):
         self.assertEqual(wdb.get_card(self.db, cid).status, "reserved")
         self.start_sale(ch, self.seller, "wuju", "30.000.000", "10")      # el % que ponga el Seller se ignora
         v = self.offer_values(ch)
-        self.assertIn("25,000,000", v["A cobrar"])                         # 20M al 20 % (16M) + 10M al 10 % (9M)
-        self.assertIn("20% hasta 20,000,000", v["🎟️ Ticket de descuento"])
+        self.assertIn("25,500,000", v["A cobrar"])                         # 10M al 25 % (7,5M) + 20M al 10 % (18M)
+        self.assertIn("25% hasta 10,000,000", v["🎟️ Ticket de descuento"])
         self.confirm(ch, self.seller2)
-        self.assertEqual(self.bal(self.buyer), 100_000_000 - 25_000_000)
+        self.assertEqual(self.bal(self.buyer), 100_000_000 - 25_500_000)
         self.assertEqual(wdb.get_card(self.db, cid).status, "consumed")
         self.assertEqual(wdb.get_stats(self.db).paid.get("silver"), 2_000_000)
 
@@ -129,21 +129,63 @@ class TicketDescuentoTests(_Harness):
         self.assertEqual(self.bal(self.buyer), 50_000_000 - 9_000_000)
         self.assertEqual(wdb.get_card(self.db, cid).status, "available")
 
-    def test_pagando_con_silver_no_pregunta_por_el_ticket(self):
+    def test_pagando_con_silver_tambien_pregunta_por_el_ticket(self):
         self.give()
         ch, _ = self.open_ticket(payment="silver")
-        self.assertFalse(any("tickets de descuento" in (m.content or "") for m in ch.sent))
+        self.assertTrue(any("tickets de descuento" in (m.content or "") for m in ch.sent))
 
-    def test_ticket_no_se_aplica_si_se_vende_por_silver(self):
+    def test_ticket_se_aplica_si_se_vende_por_silver(self):
         cid = self.give()
         ch, _ = self.open_ticket()
         self.choose(ch, self.buyer)
         self.start_sale(ch, self.seller, "silver", "10.000.000", "")
         v = self.offer_values(ch)
-        self.assertIn("9,000,000", v["A cobrar"])                          # silver: 10 % normal, sin ticket
-        self.assertNotIn("🎟️ Ticket de descuento", v)
+        self.assertIn("7,500,000", v["A cobrar"])                          # silver: 25 % con ticket
         self.confirm(ch, self.seller2)
-        self.assertEqual(wdb.get_card(self.db, cid).status, "available")    # la carta vuelve al inventario
+        self.assertEqual(wdb.get_card(self.db, cid).status, "consumed")
+
+    def test_ticket_muestra_rol_main(self):
+        import mainrole_db as mdb
+        mdb.init_schema(self.db)
+        rid = next(iter(mdb.MAIN_ROLES))
+        mdb.set_main(self.db, self.buyer.id, rid, "manual")
+        ch, _ = self.open_ticket()
+        fields = {n: v for n, v, _ in ch.sent[0].embeds[0].fields}
+        self.assertIn(mdb.role_name(rid), fields["⚔ Rol main"])
+        self.assertIn("rol main", fields["⚔ Rol main"])
+
+    def make_core(self):
+        self.buyer.roles.append(discord.Role(gs.permisos.LEGACY_ROLE_ID, "Core"))
+
+    def test_core_tiene_2_diarios_no_acumulables(self):
+        self.make_core()
+        self.fund(self.buyer, 100_000_000)
+        for _ in range(2):
+            ch, _ = self.open_ticket()
+            q = self.question(ch)
+            self.assertEqual([c.custom_id for c in q.view.children], ["gshop:ticket_daily", "gshop:ticket_skip"])
+            self.choose(ch, self.buyer, "daily")
+            self.start_sale(ch, self.seller, "wuju", "10.000.000", "")
+            self.assertIn("7,500,000", self.offer_values(ch)["A cobrar"])
+            self.confirm(ch, self.seller2)
+        self.assertEqual(gdb.daily_tickets_left(self.db, self.buyer.id), 0)
+        ch, _ = self.open_ticket()
+        self.assertFalse(any("tickets de descuento" in (m.content or "") for m in ch.sent))
+
+    def test_diario_vuelve_si_se_cierra_sin_venta(self):
+        self.make_core()
+        ch, _ = self.open_ticket()
+        self.choose(ch, self.buyer, "daily")
+        self.assertEqual(gdb.daily_tickets_left(self.db, self.buyer.id), 1)
+        t = gdb.get_ticket_by_channel(self.db, ch.id)
+        self.assertTrue(gdb.close_ticket(self.db, t.id, self.seller.id))
+        self.assertEqual(gdb.daily_tickets_left(self.db, self.buyer.id), 2)
+
+    def test_sin_core_no_puede_usar_diario(self):
+        self.give()
+        ch, _ = self.open_ticket()
+        i = self.choose(ch, self.buyer, "daily")
+        self.assertIn("solo para el Core", i.text)
 
     def test_cerrar_sin_venta_devuelve_la_carta(self):
         cid = self.give()

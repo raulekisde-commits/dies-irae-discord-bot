@@ -22,12 +22,15 @@ CURRENCIES = ("wuju", "silver")
 # Tickets de descuento (cartas de Wujupón): reemplazan el 10 % normal por un % mayor sobre los primeros N de la compra.
 # clave del premio → (descuento en bp, tope de la compra al que se aplica)
 TICKETS = {
-    "shop_discount_15": (1500, 20_000_000),   # 15 % hasta 20M
-    "shop_discount": (2000, 20_000_000),      # 20 % hasta 20M
-    "shop_discount_30": (3000, 35_000_000),   # 30 % hasta 35M
+    "shop_discount_15": (1500, 10_000_000),   # 15 % hasta 10M
+    "shop_discount": (2500, 10_000_000),      # 25 % hasta 10M
+    "shop_discount_30": (3000, 20_000_000),   # 30 % hasta 20M
 }
 TICKET_PRIZE = "shop_discount"
 TICKET_DISCOUNT_BP, TICKET_CAP = TICKETS[TICKET_PRIZE]
+# Core: tickets diarios de 25 % (no acumulables: lo no usado en el día UTC vence). No son cartas de Wujupón.
+DAILY_CORE_TICKETS = 2
+DAILY_TICKET_PRIZE = "shop_discount"
 
 
 def ticket_label(prize_key: str) -> str:
@@ -99,6 +102,8 @@ def init_schema(db_path: str) -> None:
             conn.execute("ALTER TABLE gshop_tickets ADD COLUMN payment TEXT")
         if "wjp_card_id" not in cols:                 # carta de Wujupón «Ticket de descuento» reservada para este ticket
             conn.execute("ALTER TABLE gshop_tickets ADD COLUMN wjp_card_id INTEGER")
+        if "daily_day" not in cols:                   # día UTC del ticket diario de Core usado en este ticket
+            conn.execute("ALTER TABLE gshop_tickets ADD COLUMN daily_day TEXT")
         pcols = {r["name"] for r in conn.execute("PRAGMA table_info(gshop_pending)")}
         if "uses_card" not in pcols:                  # la oferta se calculó con el ticket de descuento
             conn.execute("ALTER TABLE gshop_pending ADD COLUMN uses_card INTEGER NOT NULL DEFAULT 0")
@@ -165,14 +170,16 @@ class Ticket:
     status: str
     payment: Optional[str] = None
     wjp_card_id: Optional[int] = None
+    daily_day: Optional[str] = None
 
 
 def _ticket(row) -> Optional[Ticket]:
     if row is None:
         return None
     card = row["wjp_card_id"] if "wjp_card_id" in row.keys() else None
+    daily = row["daily_day"] if "daily_day" in row.keys() else None
     return Ticket(int(row["id"]), int(row["guild_id"]), int(row["channel_id"]), int(row["buyer_id"]), row["items"], row["status"],
-                  row["payment"], int(card) if card else None)
+                  row["payment"], int(card) if card else None, daily or None)
 
 
 def create_ticket(db_path: str, guild_id: int, channel_id: int, buyer_id: int, items: str, payment: Optional[str] = None) -> int:
@@ -274,10 +281,51 @@ def discount_cards_available(db_path: str, user_id: int) -> dict:
         conn.close()
 
 
+def _today() -> str:
+    return utcnow_iso()[:10]
+
+
+def daily_tickets_left(db_path: str, user_id: int) -> int:
+    """Tickets diarios de Core que le quedan hoy (UTC). Cuentan los tickets abiertos o vendidos con el diario aplicado."""
+    conn = connect(db_path)
+    try:
+        r = conn.execute("SELECT COUNT(*) AS n FROM gshop_tickets WHERE buyer_id = ? AND daily_day = ? AND status IN ('open', 'sold')",
+                         (user_id, _today())).fetchone()
+        return max(0, DAILY_CORE_TICKETS - int(r["n"]))
+    finally:
+        conn.close()
+
+
+def attach_daily_ticket(db_path: str, ticket_id: int, buyer_id: int) -> str:
+    """Aplica un ticket diario de Core (25 %) a este ticket. Devuelve ok | already | none | closed | pending."""
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            t = _ticket(conn.execute("SELECT * FROM gshop_tickets WHERE id = ?", (ticket_id,)).fetchone())
+            if t is None or t.status != "open" or t.buyer_id != buyer_id:
+                return "closed"
+            if t.wjp_card_id or t.daily_day:
+                return "already"
+            if conn.execute("SELECT 1 FROM gshop_pending WHERE ticket_id = ?", (ticket_id,)).fetchone():
+                return "pending"
+            day = _today()
+            used = conn.execute("SELECT COUNT(*) AS n FROM gshop_tickets WHERE buyer_id = ? AND daily_day = ? AND status IN ('open', 'sold')",
+                                (buyer_id, day)).fetchone()["n"]
+            if int(used) >= DAILY_CORE_TICKETS:
+                return "none"
+            conn.execute("UPDATE gshop_tickets SET daily_day = ? WHERE id = ?", (day, ticket_id))
+            return "ok"
+    finally:
+        conn.close()
+
+
 def ticket_card_prize(db_path: str, ticket_id: int) -> Optional[str]:
     """Clave del ticket de descuento reservado para este ticket de compra (None si no usa)."""
     conn = connect(db_path)
     try:
+        d = conn.execute("SELECT daily_day FROM gshop_tickets WHERE id = ?", (ticket_id,)).fetchone()
+        if d is not None and "daily_day" in d.keys() and d["daily_day"]:
+            return DAILY_TICKET_PRIZE
         try:
             r = conn.execute("SELECT c.prize_key FROM gshop_tickets t JOIN wjp_cards c ON c.id = t.wjp_card_id WHERE t.id = ?",
                              (ticket_id,)).fetchone()
@@ -297,7 +345,7 @@ def attach_discount_card(db_path: str, ticket_id: int, buyer_id: int, prize_key:
             t = _ticket(conn.execute("SELECT * FROM gshop_tickets WHERE id = ?", (ticket_id,)).fetchone())
             if t is None or t.status != "open" or t.buyer_id != buyer_id:
                 return "closed"
-            if t.wjp_card_id:
+            if t.wjp_card_id or t.daily_day:
                 return "already"
             if conn.execute("SELECT 1 FROM gshop_pending WHERE ticket_id = ?", (ticket_id,)).fetchone():
                 return "pending"
@@ -321,6 +369,7 @@ def attach_discount_card(db_path: str, ticket_id: int, buyer_id: int, prize_key:
 
 
 def _release_card(conn, ticket_id: int) -> None:
+    conn.execute("UPDATE gshop_tickets SET daily_day = NULL WHERE id = ?", (ticket_id,))   # el ticket diario de Core no se gastó
     row = conn.execute("SELECT wjp_card_id FROM gshop_tickets WHERE id = ?", (ticket_id,)).fetchone()
     if row is None or not row["wjp_card_id"]:
         return
@@ -333,6 +382,8 @@ def _release_card(conn, ticket_id: int) -> None:
 
 
 def _card_reserved(conn, t: "Ticket") -> bool:
+    if t.daily_day:
+        return True
     if not t.wjp_card_id:
         return False
     try:
