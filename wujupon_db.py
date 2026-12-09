@@ -113,7 +113,7 @@ CATALOG = [
     ("voice_kick", "🔌 Kick de voice", "rare", 2000, "Bot", None, 0, 0, "", 1,
      "Desconectás del voice a un jugador. Si no está en un voice, la carta no se gasta." + SHIELD_NOTE, 0),
     ("shop_discount_15", "🎟️ Ticket de descuento 15 % (Guild Shop)", "rare", 500, "Bot", "shop_ticket", 0, 1_000_000, "silver", 0,
-     "En una compra del Guild Shop el descuento pasa de 10 % a 15 % hasta 20M. Al abrir el ticket de compra, el bot te pregunta si querés usarlo.", 0),
+     "En una compra del Guild Shop el descuento pasa de 10 % a 15 % hasta 10M (solo ítems de tu rol main). Al abrir el ticket de compra, el bot te pregunta si querés usarlo.", 0),
     ("wjp_freeze_1h", "❄️ Congelar Wujupón 1 h", "rare", 1000, "Bot", None, 0, 0, "", 1,
      "Durante 1 h el jugador no puede tirar, comprar ni usar cartas. No pierde nada." + SHIELD_NOTE, 0),
     ("bad_wuju_300k", "☠️ −300.000 Wuju Coins", "rare", 600, "Bot", None, 300_000, -300_000, "wuju", 0,
@@ -151,8 +151,8 @@ CATALOG = [
      "Tus plots sin tax durante 48 horas.", 0),
     ("alter_ho_24h", "Permisos de alter en el HO 24 h", "epic", 500, "Staff", None, 0, 0, "", 0,
      "Un alter tuyo tiene permisos en el HO durante 24 horas.", 0),
-    ("shop_discount", "🎟️ Ticket de descuento 20 % (Guild Shop)", "epic", 200, "Bot", "shop_ticket", 0, 2_000_000, "silver", 0,
-     "En una compra del Guild Shop el descuento pasa de 10 % a 20 % hasta 20M. Al abrir el ticket de compra, el bot te pregunta si querés usarlo.", 0),
+    ("shop_discount", "🎟️ Ticket de descuento 25 % (Guild Shop)", "epic", 200, "Bot", "shop_ticket", 0, 2_000_000, "silver", 0,
+     "En una compra del Guild Shop el descuento pasa de 10 % a 25 % hasta 10M (solo ítems de tu rol main). Al abrir el ticket de compra, el bot te pregunta si querés usarlo.", 0),
     ("ho_house", "Casa del HO", "epic", 400, "Staff", None, 0, 0, "", 0,
      "Reclamás una casa del HO.", 0),
     ("lootsplit_remove", "Sacar del lootsplit", "epic", 500, "Staff", None, 0, 0, "", 1,
@@ -246,7 +246,7 @@ CATALOG = [
     ("shield_24h", "🛡️ Escudo 24 h", "legendary", 150, "Bot", None, 0, 0, "", 0,
      "Durante 24 h nadie te puede usar cartas y no te afectan las cartas malas. No se acumula.", 0),
     ("shop_discount_30", "🎟️ Ticket de descuento 30 % (Guild Shop)", "legendary", 130, "Bot", "shop_ticket", 0, 7_000_000, "silver", 0,
-     "En una compra del Guild Shop el descuento pasa de 10 % a 30 % hasta 35M. Al abrir el ticket de compra, el bot te pregunta si querés usarlo.", 0),
+     "En una compra del Guild Shop el descuento pasa de 10 % a 30 % hasta 20M (solo ítems de tu rol main). Al abrir el ticket de compra, el bot te pregunta si querés usarlo.", 0),
     ("purge_shield", "💥 Purgar escudo", "legendary", 300, "Bot", None, 0, 0, "", 1,
      "Le rompés el escudo a otro jugador. No funciona contra los inmunes. Si no tiene escudo, no se gasta.", 0),
     ("wjp_freeze_24h", "❄️ Congelar Wujupón 24 h", "legendary", 150, "Bot", None, 0, 0, "", 1,
@@ -332,7 +332,7 @@ def parse_effect(handler: Optional[str]) -> Optional[Tuple[str, Optional[float]]
     return parts[1], (float(parts[2]) if len(parts) > 2 else None)
 
 
-CATALOG_VERSION = 19
+CATALOG_VERSION = 20
 # Cartas que cambió cada versión: al actualizar, solo esas vuelven a tomar lo del código (aunque el Council las haya editado).
 # Versión 2 = catálogo completo nuevo (se resetean todas).
 CATALOG_CHANGES = {
@@ -375,6 +375,7 @@ CATALOG_CHANGES = {
          "mute_15", "voice_mute_15", "casino_block_6h", "casino_open", "casino_close", "party_switch", "party1_slot",
          "shield_12h", "shield_24h", "purge_shield", "craft_alter_7d", "custom_bomb", "coinflip_20m"),   # limpiezas parciales por tier
     19: ("embo_50", "embo_100", "embo_500", "embo_1000"),   # premios de embo a la mitad
+    20: ("shop_discount_15", "shop_discount", "shop_discount_30"),   # topes 10M/10M/20M, el de 20 % pasa a 25 %, solo rol main
 }
 
 SCHEMA = """

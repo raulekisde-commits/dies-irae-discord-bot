@@ -27,6 +27,10 @@ GOLD = 0xF1C40F
 SALE_SPIN_MIN = 4_000_000          # quien confirma ventas gana 1 tirada de Wujupón por cada 4M acumulados (el resto queda para la próxima)
 
 
+def is_core(member) -> bool:
+    return any(getattr(r, "id", None) == permisos.LEGACY_ROLE_ID for r in getattr(member, "roles", []))
+
+
 def can_sell(member) -> bool:
     """Rol Seller o Council (se evalúa en cada pulsación)."""
     return any(getattr(r, "id", None) in (SELLER_ROLE_ID, COUNCIL_ROLE_ID) for r in getattr(member, "roles", []))
@@ -92,7 +96,7 @@ class DiscountTicketView(discord.ui.View):
     async def use15(self, interaction: discord.Interaction, button):
         await self.cog.on_discount_choice(interaction, "shop_discount_15")
 
-    @discord.ui.button(label="Usar ticket 20%", style=discord.ButtonStyle.success, custom_id="gshop:ticket_use", emoji="🎟️")
+    @discord.ui.button(label="Usar ticket 25%", style=discord.ButtonStyle.success, custom_id="gshop:ticket_use", emoji="🎟️")
     async def use(self, interaction: discord.Interaction, button):
         await self.cog.on_discount_choice(interaction, "shop_discount")
 
@@ -100,14 +104,18 @@ class DiscountTicketView(discord.ui.View):
     async def use30(self, interaction: discord.Interaction, button):
         await self.cog.on_discount_choice(interaction, "shop_discount_30")
 
+    @discord.ui.button(label="Usar ticket diario 25% (Core)", style=discord.ButtonStyle.success, custom_id="gshop:ticket_daily", emoji="🎟️")
+    async def use_daily(self, interaction: discord.Interaction, button):
+        await self.cog.on_discount_choice(interaction, "daily")
+
     @discord.ui.button(label="No usar", style=discord.ButtonStyle.secondary, custom_id="gshop:ticket_skip")
     async def skip(self, interaction: discord.Interaction, button):
         await self.cog.on_discount_choice(interaction, None)
 
-    def only(self, owned) -> "DiscountTicketView":
+    def only(self, owned, daily: int = 0) -> "DiscountTicketView":
         """Deja solo los botones de los tickets que tiene el comprador (los callbacks siguen por custom_id)."""
         ids = {"shop_discount_15": "gshop:ticket_use15", "shop_discount": "gshop:ticket_use", "shop_discount_30": "gshop:ticket_use30"}
-        keep = {"gshop:ticket_skip"} | {ids[k] for k in owned if k in ids}
+        keep = {"gshop:ticket_skip"} | {ids[k] for k in owned if k in ids} | ({"gshop:ticket_daily"} if daily > 0 else set())
         for item in list(self.children):
             if getattr(item, "custom_id", None) not in keep:
                 self.remove_item(item)
@@ -346,7 +354,9 @@ class GuildShopCog(commands.Cog):
             "**🎟️ Tickets de descuento**\n"
             + "\n".join(f"• **{gdb.format_pct(bp)}** de descuento hasta {gdb.eco.format_amount(cap)} (lo que pase, al 10%)."
                         for bp, cap in gdb.TICKETS.values())
-            + "\nSe consiguen en **Wujupón**. Solo valen pagando con **Wuju Coins**: si tenés uno, al abrir el ticket el bot te pregunta si querés usarlo.\n\n"
+            + "\nSe consiguen en **Wujupón**. El **Core** tiene además **" + str(gdb.DAILY_CORE_TICKETS) + " tickets de "
+            + gdb.format_pct(gdb.TICKETS[gdb.DAILY_TICKET_PRIZE][0]) + " por día** (no se acumulan). Valen pagando con **Wuju Coins** o **silver**, "
+            "solo para ítems de **tu rol main**: si tenés uno, al abrir el ticket el bot te pregunta si querés usarlo.\n\n"
             "**Cómo funciona**\n"
             "1. Tocá **Comprar**, elegí si pagás con **Wuju Coins** o **Silver** y escribí la lista de todo lo que querés (con cantidades).\n"
             "2. Se abre un ticket privado y se avisa a los **Seller**.\n"
@@ -593,11 +603,14 @@ class GuildShopCog(commands.Cog):
             traceback.print_exc()
             await self._try_delete(channel)
             return await interaction.followup.send("❌ No pude registrar el ticket. Probá de nuevo.", ephemeral=True)
+        main_name = await self._main_name(interaction.user.id)
         emb = discord.Embed(title=f"🛒 Ticket de compra #{ticket_id}", color=0x2ECC71)
         emb.add_field(name="Comprador", value=interaction.user.mention, inline=False)
         emb.add_field(name="Lista de compra", value=items[:1000], inline=False)
         emb.add_field(name="Quiere pagar con", value=PAYMENT_LABEL.get(payment, payment), inline=True)
         emb.add_field(name="Descuento", value="**10% de descuento** pagando con Wuju Coins o con silver.", inline=False)
+        emb.add_field(name="⚔ Rol main", value=(f"**{main_name}**" if main_name else "Sin cargar")
+                      + "\nLos tickets de descuento solo aplican a ítems de tu rol main.", inline=False)
         emb.set_footer(text="Solo los Seller pueden usar los botones.")
         ping = f"<@&{SELLER_ROLE_ID}> {interaction.user.mention}"
         try:
@@ -608,20 +621,34 @@ class GuildShopCog(commands.Cog):
             await self._try_delete(channel)
             return await interaction.followup.send("❌ No pude abrir el ticket. Probá de nuevo.", ephemeral=True)
         await interaction.followup.send(f"✅ Ticket abierto: {channel.mention}", ephemeral=True)
-        if payment == "wuju":                    # los tickets de descuento solo se aplican pagando con Wuju Coins
-            await self._offer_discount_ticket(channel, interaction.user)
+        await self._offer_discount_ticket(channel, interaction.user, main_name)
 
-    # ---------- ticket de descuento (carta de Wujupón) ----------
-    async def _offer_discount_ticket(self, channel, buyer):
+    async def _main_name(self, user_id: int) -> Optional[str]:
+        """Nombre del rol main guardado (None si no tiene o falla)."""
+        try:
+            import mainrole_db as mdb
+            row = await self.run(mdb.get_main, user_id)
+            return mdb.role_name(row["role_id"]) if row else None
+        except Exception:
+            traceback.print_exc()
+            return None
+
+    # ---------- ticket de descuento (carta de Wujupón o diario de Core) ----------
+    async def _offer_discount_ticket(self, channel, buyer, main_name: Optional[str] = None):
         try:
             owned = await self.run(gdb.discount_cards_available, buyer.id)
-            if not owned:
+            daily = await self.run(gdb.daily_tickets_left, buyer.id) if is_core(buyer) else 0
+            if not owned and not daily:
                 return
-            lines = "\n".join(f"• **{gdb.ticket_label(k)}** — tenés {n}" for k, n in sorted(owned.items()))
-            await channel.send(f"🎟️ {buyer.mention}, tenés tickets de descuento de Wujupón. ¿Querés usar uno en esta compra?\n{lines}\n"
+            lines = [f"• **{gdb.ticket_label(k)}** — tenés {n}" for k, n in sorted(owned.items())]
+            if daily:
+                lines.append(f"• **{gdb.ticket_label(gdb.DAILY_TICKET_PRIZE)}** (diario de Core) — te quedan {daily} hoy")
+            main = f"**{main_name}**" if main_name else "tu rol main (no lo tenés cargado)"
+            await channel.send(f"🎟️ {buyer.mention}, tenés tickets de descuento. ¿Querés usar uno en esta compra?\n" + "\n".join(lines) + "\n"
+                               f"Solo aplica a ítems de tu rol main: {main}. "
                                f"Reemplaza el **{gdb.format_pct(gdb.DEFAULT_DISCOUNT_BP)}** normal hasta ese monto; lo que pase sigue al "
-                               f"{gdb.format_pct(gdb.DEFAULT_DISCOUNT_BP)}. Si el ticket se cierra sin venta, la carta vuelve a tu inventario.",
-                               view=DiscountTicketView(self).only(owned),
+                               f"{gdb.format_pct(gdb.DEFAULT_DISCOUNT_BP)}. Si el ticket se cierra sin venta, el ticket de descuento vuelve.",
+                               view=DiscountTicketView(self).only(owned, daily),
                                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
         except Exception:
             traceback.print_exc()
@@ -634,7 +661,13 @@ class GuildShopCog(commands.Cog):
             return await _reply(interaction, "❌ Solo el comprador puede elegir si usa su ticket de descuento.")
         if not prize_key:
             return await self._finish_msg(interaction, "Sin ticket de descuento: la compra va con el descuento normal.", view=None)
-        status = await self.run(gdb.attach_discount_card, ticket.id, interaction.user.id, prize_key)
+        if prize_key == "daily":
+            if not is_core(interaction.user):
+                return await _reply(interaction, "❌ Los tickets diarios son solo para el Core.")
+            status = await self.run(gdb.attach_daily_ticket, ticket.id, interaction.user.id)
+            prize_key = gdb.DAILY_TICKET_PRIZE
+        else:
+            status = await self.run(gdb.attach_discount_card, ticket.id, interaction.user.id, prize_key)
         texts = {
             "ok": f"🎟️ {interaction.user.mention} usa un **ticket de descuento de {gdb.ticket_label(prize_key)}**. "
                   "El Seller no tiene que cargar el descuento: lo calcula el bot.",
@@ -731,7 +764,7 @@ class GuildShopCog(commands.Cog):
         await interaction.response.send_modal(SaleModal(self, ticket.id, currency))
 
     async def on_sale_submitted(self, interaction: discord.Interaction, ticket_id: int, currency: str, total_text: str, discount_text: Optional[str] = None):
-        # el descuento lo fija el bot (el Seller no lo puede tocar): 10 % con Wuju Coins y con silver; el ticket de descuento solo con Wuju Coins
+        # el descuento lo fija el bot (el Seller no lo puede tocar): 10 % con Wuju Coins y con silver; el ticket de descuento con las dos
         # los permisos se revisan otra vez: el modal se pudo abrir antes de que le quitaran el rol
         if interaction.guild is None or not can_sell(interaction.user):
             return await _reply(interaction, "❌ Solo los **Seller** (o Council) pueden hacer esto.")
@@ -742,7 +775,7 @@ class GuildShopCog(commands.Cog):
             gross, bp, net = gdb.build_offer(total_text, "")
         except gdb.ShopError as exc:
             return await _reply(interaction, f"❌ {exc}")
-        card_prize = await self.run(gdb.ticket_card_prize, ticket.id) if ticket.wjp_card_id and currency == "wuju" else None
+        card_prize = await self.run(gdb.ticket_card_prize, ticket.id) if ticket.wjp_card_id or ticket.daily_day else None
         uses_card = card_prize is not None
         if uses_card:                            # ticket de descuento: el bot calcula el descuento (su % hasta su tope, 10 % el resto)
             bp, net = gdb.offer_with_ticket(gross, card_prize)
