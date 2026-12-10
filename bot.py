@@ -5347,6 +5347,7 @@ async def cta_get_thread(run: dict):
 async def cta_refresh_board(run_id: int):
     """Mantiene la lista de parties en el CANAL: si no entra en el panel, continúa en mensajes siguientes
     (se editan, no se duplican). Además limpia el tablero viejo que antes vivía en el hilo."""
+    ctaweb_request_push(run_id)                      # copia para la web de Smogg (agrupada, en segundo plano)
     lock = cta_board_locks.setdefault(run_id, asyncio.Lock())
     async with lock:
         run = cta_run_get(run_id)
@@ -5479,6 +5480,64 @@ def cta_request_board_refresh(run_id: int, delay: float = 3.0):
         cta_board_dirty.add(run_id)
         return
     cta_board_tasks[run_id] = asyncio.create_task(_cta_board_worker(run_id, delay))
+
+
+# ---- CTA en la web de Smogg (solo para ver): copia de la composición y los anotados (ctaweb.py, migración v16 de la web) ----
+CTAWEB_DELAY = 10.0              # agrupa los cambios de 10 s en un solo envío
+CTAWEB_RETRY = 120.0             # si Supabase falla, se reintenta una vez más tarde
+ctaweb_tasks: dict = {}
+ctaweb_dirty: set = set()
+ctaweb_sent: dict = {}           # run_id -> hash de lo último que se mandó (no se repite si no cambió nada)
+ctaweb_warned: set = set()
+
+
+def ctaweb_request_push(run_id: int, delay: float = CTAWEB_DELAY):
+    """Pide mandar la CTA a la web. Nunca frena ni rompe la CTA en Discord."""
+    try:
+        task = ctaweb_tasks.get(run_id)
+        if task is not None and not task.done():
+            ctaweb_dirty.add(run_id)
+            return
+        ctaweb_tasks[run_id] = asyncio.create_task(_ctaweb_worker(run_id, delay))
+    except RuntimeError:                             # sin loop de asyncio (pruebas)
+        pass
+
+
+async def _ctaweb_worker(run_id: int, delay: float):
+    import ctaweb
+    retried = False
+    while True:
+        await asyncio.sleep(delay)
+        ctaweb_dirty.discard(run_id)
+        try:
+            key = await asyncio.to_thread(ctaweb.bot_key, DB_PATH)
+            if not key:
+                if "nokey" not in ctaweb_warned:
+                    ctaweb_warned.add("nokey")
+                    print("[ctaweb] sin clave del bot (/clave-specs o SMOGG_SPECS_KEY): las CTA no se mandan a la web")
+                return
+            raw = await asyncio.to_thread(ctaweb.collect, DB_PATH, run_id)
+            if raw is None:
+                return
+            guild = bot.get_guild(int(raw["run"]["guild_id"]))
+            names_map = {}                           # nombre visible en el servidor (sin escapar: la web lo muestra como texto)
+            for u in ctaweb.user_ids(raw):
+                m = guild.get_member(u) if guild is not None else None
+                if m is not None:
+                    names_map[u] = m.display_name
+            payload = ctaweb.build_payload(raw, int(raw["run"]["guild_id"]), names_map)
+            h = ctaweb.payload_hash(payload)
+            if ctaweb_sent.get(run_id) != h:
+                await asyncio.to_thread(ctaweb.push, payload, key)
+                ctaweb_sent[run_id] = h
+        except Exception as exc:
+            print(f"[ctaweb] CTA #{run_id}: no pude mandarla a la web: {exc!r}")
+            if not retried:
+                retried, delay = True, CTAWEB_RETRY
+                continue
+        if run_id not in ctaweb_dirty:
+            break
+        delay = CTAWEB_DELAY
 
 
 async def cta_close_run(run_id: int, reason="timeout"):
@@ -6721,6 +6780,7 @@ async def cta_abort_run(run_id: int, actor_id: int) -> str:
     if res != "ok":
         return "Esta CTA ya estaba cerrada o cancelada."
     cta_audit(int(run["guild_id"]), actor_id, "cta_cancelled", run_id, "")
+    ctaweb_request_push(run_id, delay=2.0)            # en la web queda como cancelada
     voice = bot.get_cog("CTAVoiceCog")
     if voice is not None:
         await voice.stop_run(run_id)
