@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import time
+import urllib.error
 import urllib.request
 from typing import Dict, List, Optional, Tuple
 
@@ -221,6 +222,16 @@ def _smogg_post(fn: str, body: dict, timeout: int = 20):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8", "replace") or "null")
+    except urllib.error.HTTPError as exc:                              # Supabase explica el motivo en el cuerpo
+        detail, code = "", ""
+        try:
+            err = json.loads(exc.read().decode("utf-8", "replace") or "{}")
+            detail, code = str(err.get("message") or "")[:200], str(err.get("code") or "")
+        except Exception:
+            pass
+        e = WebError(f"No pude consultar la web de Smogg (HTTP {exc.code}" + (f": {detail}" if detail else "") + ")")
+        e.status, e.code, e.detail = exc.code, code, detail
+        raise e
     except Exception as exc:
         raise WebError(f"No pude consultar la web de Smogg ({exc.__class__.__name__}: {exc})")
 

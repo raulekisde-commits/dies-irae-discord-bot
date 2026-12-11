@@ -41,5 +41,30 @@ class WebAccessTests(unittest.TestCase):
         self.assertIn("<@2>", txt); self.assertIn("(a\\_b)", txt)
 
 
+class ErroresDeSupabaseTests(unittest.TestCase):
+    def _http(self, status, body):
+        import io, urllib.error
+        return urllib.error.HTTPError("https://x/rest/v1/rpc/bot_web_access", status, "err", {}, io.BytesIO(body.encode()))
+
+    def _run(self, status, body):
+        with mock.patch.object(compoweb, "smogg_config", return_value=("https://x", "sb_publishable_x")), \
+             mock.patch("urllib.request.urlopen", side_effect=self._http(status, body)):
+            with self.assertRaises(compoweb.WebError) as cm:
+                wa.enable(KEY, 123456789, "staff", "Ana", 987654321)
+        return str(cm.exception)
+
+    def test_falta_la_migracion(self):
+        msg = self._run(404, '{"code":"PGRST202","message":"Could not find the function public.bot_web_access"}')
+        self.assertIn("migracion_login_discord_v17.sql", msg); self.assertIn("HTTP 404", msg)
+
+    def test_clave_invalida(self):
+        msg = self._run(403, '{"code":"42501","message":"clave del bot inválida"}')
+        self.assertIn("bot_keys", msg)
+
+    def test_otro_error_muestra_el_motivo(self):
+        msg = self._run(400, '{"code":"P0001","message":"discord_id inválido"}')
+        self.assertIn("discord_id inválido", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
