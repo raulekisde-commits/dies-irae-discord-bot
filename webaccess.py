@@ -14,7 +14,26 @@ def _call(key: str, action: str, **kw):
         raise compoweb.WebError("Falta la clave del bot para la web de Smogg (/clave-specs o SMOGG_SPECS_KEY).")
     body = {"p_key": key, "p_action": action}
     body.update({f"p_{k}": v for k, v in kw.items() if v is not None})
-    return compoweb._smogg_post("bot_web_access", body)
+    try:
+        return compoweb._smogg_post("bot_web_access", body)
+    except compoweb.WebError as exc:
+        raise compoweb.WebError(explain(exc)) from exc
+
+
+def explain(exc) -> str:
+    """Texto claro para Discord según lo que respondió Supabase (el mensaje técnico va al final)."""
+    status, code, detail = getattr(exc, "status", None), getattr(exc, "code", ""), getattr(exc, "detail", "") or ""
+    if code == "PGRST202" or status == 404:
+        hint = ("La base de la web no tiene la función bot_web_access: falta correr migracion_login_discord_v17.sql "
+                "en el SQL Editor de Supabase (o recargar con: notify pgrst, 'reload schema';).")
+    elif code == "42501" or "clave del bot" in detail:
+        hint = ("La web no reconoce la clave del bot: el hash de la clave de /clave-specs (o SMOGG_SPECS_KEY) "
+                "tiene que estar en bot_keys de Supabase.")
+    elif code == "42P01" or "does not exist" in detail:
+        hint = "A la base de la web le falta algo de la migración v17: volvé a correr migracion_login_discord_v17.sql."
+    else:
+        return str(exc)
+    return f"{hint}\n-# {exc}"
 
 
 def enable(key: str, discord_id: int, role: str, name: Optional[str], actor_id: int) -> dict:
