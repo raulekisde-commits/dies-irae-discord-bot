@@ -2843,16 +2843,16 @@ async def _web_key() -> str:
 
 
 @web_group.command(name="habilitar", description="Habilitar a alguien para entrar a la web de Smogg con su Discord")
-@app_commands.describe(usuario="La persona", rol="miembro = solo ve · staff = crea y edita builds, compos, mapa…")
-@app_commands.choices(rol=[app_commands.Choice(name="miembro (solo ve)", value="miembro"),
-                           app_commands.Choice(name="staff (crea y edita)", value="staff")])
+@app_commands.describe(usuario="La persona", rol="staff (por defecto) = crea y edita builds, compos, mapa… · miembro = solo ve")
+@app_commands.choices(rol=[app_commands.Choice(name="staff (crea y edita)", value="staff"),
+                           app_commands.Choice(name="miembro (solo ve)", value="miembro")])
 async def web_habilitar(interaction: discord.Interaction, usuario: discord.Member, rol: Optional[app_commands.Choice[str]] = None):
     if not isinstance(interaction.user, discord.Member) or not is_staff_or_council(interaction.user):
         return await respond_ephemeral(interaction, "❌ Solo Staff o Council.")
     if usuario.bot:
         return await respond_ephemeral(interaction, "❌ Los bots no entran a la web.")
     import webaccess
-    role = rol.value if rol else "miembro"
+    role = rol.value if rol else "staff"
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         await asyncio.to_thread(webaccess.enable, await _web_key(), usuario.id, role, usuario.display_name, interaction.user.id)
