@@ -2833,6 +2833,69 @@ async def clave_specs(interaction: discord.Interaction, clave: str):
     await respond_ephemeral(interaction, "✅ Clave guardada. Las specs ahora se guardan también en la web de Smogg." + extra)
 
 
+web_group = app_commands.Group(name="web", description="(Staff/Council) Quién puede entrar a la web de Smogg con Discord", guild_only=True)
+bot.tree.add_command(web_group, guild=GUILD_OBJ)
+
+
+async def _web_key() -> str:
+    import ctaweb
+    return await asyncio.to_thread(ctaweb.bot_key, DB_PATH)
+
+
+@web_group.command(name="habilitar", description="Habilitar a alguien para entrar a la web de Smogg con su Discord")
+@app_commands.describe(usuario="La persona", rol="miembro = solo ve · staff = crea y edita builds, compos, mapa…")
+@app_commands.choices(rol=[app_commands.Choice(name="miembro (solo ve)", value="miembro"),
+                           app_commands.Choice(name="staff (crea y edita)", value="staff")])
+async def web_habilitar(interaction: discord.Interaction, usuario: discord.Member, rol: Optional[app_commands.Choice[str]] = None):
+    if not isinstance(interaction.user, discord.Member) or not is_staff_or_council(interaction.user):
+        return await respond_ephemeral(interaction, "❌ Solo Staff o Council.")
+    if usuario.bot:
+        return await respond_ephemeral(interaction, "❌ Los bots no entran a la web.")
+    import webaccess
+    role = rol.value if rol else "miembro"
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await asyncio.to_thread(webaccess.enable, await _web_key(), usuario.id, role, usuario.display_name, interaction.user.id)
+    except Exception as exc:
+        print(f"[web] habilitar {usuario.id}: {exc!r}")
+        return await interaction.followup.send(f"❌ No pude habilitarlo en la web: {exc}", ephemeral=True)
+    await interaction.followup.send(f"✅ {usuario.mention} ya puede entrar a la web de Smogg con su Discord como "
+                                    f"**{webaccess.ROLE_LABEL[webaccess.ROLES[role]]}**.", ephemeral=True,
+                                    allowed_mentions=discord.AllowedMentions.none())
+
+
+@web_group.command(name="quitar", description="Quitarle a alguien el acceso a la web de Smogg con Discord")
+@app_commands.describe(usuario="La persona")
+async def web_quitar(interaction: discord.Interaction, usuario: discord.User):
+    if not isinstance(interaction.user, discord.Member) or not is_staff_or_council(interaction.user):
+        return await respond_ephemeral(interaction, "❌ Solo Staff o Council.")
+    import webaccess
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        res = await asyncio.to_thread(webaccess.disable, await _web_key(), usuario.id)
+    except Exception as exc:
+        print(f"[web] quitar {usuario.id}: {exc!r}")
+        return await interaction.followup.send(f"❌ No pude quitarle el acceso: {exc}", ephemeral=True)
+    msg = (f"✅ {usuario.mention} ya no puede entrar a la web con su Discord." if res.get("ok")
+           else f"ℹ️ {usuario.mention} no estaba habilitado en la web.")
+    await interaction.followup.send(msg, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@web_group.command(name="lista", description="Ver quién puede entrar a la web de Smogg con Discord")
+async def web_lista(interaction: discord.Interaction):
+    if not isinstance(interaction.user, discord.Member) or not is_staff_or_council(interaction.user):
+        return await respond_ephemeral(interaction, "❌ Solo Staff o Council.")
+    import webaccess
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        rows = await asyncio.to_thread(webaccess.listing, await _web_key())
+    except Exception as exc:
+        print(f"[web] lista: {exc!r}")
+        return await interaction.followup.send(f"❌ No pude leer la lista: {exc}", ephemeral=True)
+    text = webaccess.format_list(rows)
+    await interaction.followup.send(text[:1990], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 class FocoSpecsModal(discord.ui.Modal, title="Cargar specs"):
     """Spec de UNA arma o armadura: todos los ítems de su línea de crafteo. Se guarda en el bot y en la web de Smogg y se manda la imagen."""
     def __init__(self, member: discord.abc.User, weapons: List[str], current: dict, channel=None):
