@@ -9241,6 +9241,22 @@ def is_content_manager(member) -> bool:
         is_council_or_admin(member) or any(r.id == CONTENT_CREATOR_ROLE_ID for r in member.roles))
 
 
+class ContentPrevCloseView(discord.ui.View):
+    """Error de /content por tener otro abierto: botón que lleva a cerrar el anterior (mismo flujo que el botón del panel) y link al mensaje."""
+    def __init__(self, run: dict):
+        super().__init__(timeout=600)
+        self.run_id = int(run["id"])
+        close = discord.ui.Button(label="Cerrar el anterior", style=discord.ButtonStyle.danger, emoji="🏁")
+        close.callback = self._close
+        self.add_item(close)
+        if run.get("message_id"):
+            self.add_item(discord.ui.Button(label="Ir al mensaje", style=discord.ButtonStyle.link,
+                                            url=f"https://discord.com/channels/{run['guild_id']}/{run['channel_id']}/{run['message_id']}"))
+
+    async def _close(self, interaction: discord.Interaction):
+        await cta_ask_final(interaction, self.run_id, "finished")
+
+
 @bot.tree.command(name="content", description="Publicar un contenido en este canal (composición de content, split-ava, sin Bomb ni combatlog)", guild=GUILD_OBJ)
 @app_commands.describe(nombre="Nombre de la composición",
                        tiempo=f"Duración de las inscripciones: HH:MM o minutos (mínimo {CTA_MIN_MINUTES}, por defecto {CTA_DEFAULT_MINUTES} minutos)")
@@ -9263,8 +9279,10 @@ async def content_command(interaction: discord.Interaction, nombre: str, tiempo:
     prev = db_fetchall("SELECT id FROM cta_runs WHERE guild_id=? AND kind='content' AND created_by=? AND status IN ('open','closed') "
                        "AND final_state IS NULL ORDER BY id DESC LIMIT 1", (interaction.guild_id, interaction.user.id))
     if prev:                                              # un /content abierto por persona: hay que cerrar (o cancelar) el anterior
+        prev_run = cta_run_get(int(prev[0]["id"]))
         return await interaction.response.send_message(
-            f"❌ Ya tenés abierto **{cta_run_title(cta_run_get(int(prev[0]['id'])))}**. Cerralo o cancelalo antes de abrir otro /content.", ephemeral=True)
+            f"❌ Ya tenés abierto **{cta_run_title(prev_run)}**. Cerralo o cancelalo antes de abrir otro /content.",
+            view=ContentPrevCloseView(prev_run), ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     run_id, err = await cta_publish(interaction.guild, comp, minutes, None, interaction.user.id, kind="content", channel=interaction.channel)
     if err:

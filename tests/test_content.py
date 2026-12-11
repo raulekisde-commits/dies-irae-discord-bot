@@ -68,6 +68,10 @@ class ContentFuente(unittest.TestCase):
         self.assertIn("AND kind='content' AND created_by=? AND status IN ('open','closed') ", self.src)
         self.assertIn("Cerralo o cancelalo antes de abrir otro /content.", self.src)
 
+    def test_error_ofrece_cerrar_el_anterior(self):
+        self.assertIn("view=ContentPrevCloseView(prev_run), ephemeral=True)", self.src)
+        self.assertIn('await cta_ask_final(interaction, self.run_id, "finished")', self.src)
+
     def test_content_no_ofrece_borrar_el_mensaje(self):
         self.assertIn("{stats_note}\".rstrip(), not is_content", self.src)
         self.assertIn('El mensaje del contenido no se puede borrar.', self.src)
