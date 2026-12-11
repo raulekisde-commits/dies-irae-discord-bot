@@ -6508,6 +6508,8 @@ class CTADeleteMessageButton(discord.ui.DynamicItem[discord.ui.Button], template
         run = cta_run_get(self.run_id)
         if not run:
             return await interaction.response.edit_message(content="No encontré esta CTA.", view=None)
+        if run.get("kind") == "content":                  # el mensaje del /content queda siempre en el canal
+            return await interaction.response.edit_message(content="🔒 El mensaje del contenido no se puede borrar.", view=None)
         await interaction.response.edit_message(content="⏳ Borrando…", view=None)
         ok = await cta_delete_message(run)
         cta_audit(int(run["guild_id"]), interaction.user.id, "cta_message_deleted", self.run_id, f"ok={ok}")
@@ -6646,7 +6648,7 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
         print(f"CTA #{run_id}: no pude refrescar el tablero final: {exc!r}")
     await cta_refresh_panel(bot, run_id)
     # ya no se crean las tareas «Repartir el split» ni «Revisar el combat log» (ni en /cta ni en /content)
-    return f"🏁 **{cta_run_title(run)}** {'cerrado' if is_content else 'cerrada'}. {stats_note}".rstrip(), True
+    return f"🏁 **{cta_run_title(run)}** {'cerrado' if is_content else 'cerrada'}. {stats_note}".rstrip(), not is_content   # /content: el mensaje queda en el canal
 
 
 def cta_spawn(coro):
@@ -6691,6 +6693,16 @@ async def cta_content_split_now(run_id: int) -> str:
         row = db_fetchall("SELECT split_state FROM cta_runs WHERE id=?", (run_id,))
         res = ("📊 El split de este contenido ya estaba creado." if row and (row[0]["split_state"] or 0) > 0 else
                "⚠️ No se generó el split. Podés crearlo a mano con `/split`.")
+    row = db_fetchall("SELECT guild_id, split_state FROM cta_runs WHERE id=?", (run_id,))
+    if row and (row[0]["split_state"] or 0) > 0:          # split creado: pedir la foto de la tab en su hilo
+        import splits_db as _sdb
+        try:
+            s = await asyncio.to_thread(_sdb.get_split, DB_PATH, int(row[0]["split_state"]))
+        except Exception as exc:
+            print(f"CTA #{run_id}: no pude leer el split del content: {exc!r}")
+            s = None
+        where = f"https://discord.com/channels/{row[0]['guild_id']}/{s.thread_id}" if s and s.thread_id else "el hilo del split"
+        res += f"\n📸 Enviá la foto de la tab al split: {where}"
     return res
 
 
@@ -9190,6 +9202,11 @@ async def content_command(interaction: discord.Interaction, nombre: str, tiempo:
         return await interaction.response.send_message(f"**{comp['name']}** no es una composición de content (se marca al crearla con `/compo crear content:True`).", ephemeral=True)
     if not isinstance(interaction.channel, discord.TextChannel):
         return await interaction.response.send_message("Usá `/content` en un canal de texto (no en un hilo).", ephemeral=True)
+    prev = db_fetchall("SELECT id FROM cta_runs WHERE guild_id=? AND kind='content' AND created_by=? AND status IN ('open','closed') "
+                       "AND final_state IS NULL ORDER BY id DESC LIMIT 1", (interaction.guild_id, interaction.user.id))
+    if prev:                                              # un /content abierto por persona: hay que cerrar (o cancelar) el anterior
+        return await interaction.response.send_message(
+            f"❌ Ya tenés abierto **{cta_run_title(cta_run_get(int(prev[0]['id'])))}**. Cerralo o cancelalo antes de abrir otro /content.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     run_id, err = await cta_publish(interaction.guild, comp, minutes, None, interaction.user.id, kind="content", channel=interaction.channel)
     if err:

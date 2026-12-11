@@ -64,6 +64,17 @@ class ContentFuente(unittest.TestCase):
         self.assertIn("cta_bomb_join(t, rid, by=message.author)", self.src)
         self.assertIn("cta_cl_join(t, rid, by=message.author)", self.src)
 
+    def test_un_content_abierto_por_persona(self):
+        self.assertIn("AND kind='content' AND created_by=? AND status IN ('open','closed') ", self.src)
+        self.assertIn("Cerralo o cancelalo antes de abrir otro /content.", self.src)
+
+    def test_content_no_ofrece_borrar_el_mensaje(self):
+        self.assertIn("{stats_note}\".rstrip(), not is_content", self.src)
+        self.assertIn('El mensaje del contenido no se puede borrar.', self.src)
+
+    def test_content_pide_foto_de_la_tab_al_split(self):
+        self.assertIn("📸 Enviá la foto de la tab al split: {where}", self.src)
+
     def test_cancelar_borra_tareas(self):
         self.assertIn('enc.cancel_by_prefix(f"cta:{run_id}:"', self.src)
 
