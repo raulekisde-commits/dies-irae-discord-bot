@@ -2809,6 +2809,7 @@ class FocoDonorModal(discord.ui.Modal, title="Foco Donor"):
             )
 
         await asyncio.to_thread(_foco_db.save_choice, DB_PATH, user_id, self.items)
+        focoweb_request_push()
         warn = await save_foco_specs(interaction.user, new_specs)
         for channel in created:
             city_items = [it for it in foco_items_of_topic(parse_foco_topic(channel.topic)) if it in _foco_db.SPEC_ITEMS]
@@ -3239,6 +3240,7 @@ async def on_guild_channel_delete(channel: discord.abc.GuildChannel):
             uid = info.get("uid")
             if uid:
                 active_foco_tickets.pop(int(uid), None)
+            focoweb_request_push()
 
         # RECRUIT
         if channel.topic.startswith(f"{RECRUIT_TOPIC_PREFIX}|"):
@@ -5601,6 +5603,62 @@ async def _ctaweb_worker(run_id: int, delay: float):
         if run_id not in ctaweb_dirty:
             break
         delay = CTAWEB_DELAY
+
+
+# ---- Foco Donor en la web de Smogg: quién tiene un ticket abierto (focoweb.py, migración v19 de la web) ----
+FOCOWEB_DELAY = 5.0              # agrupa aperturas/cierres seguidos en un solo envío
+FOCOWEB_RETRY = 120.0
+focoweb_state: dict = {"task": None, "dirty": False, "sent": None, "warned": False}
+
+
+def focoweb_request_push(delay: float = FOCOWEB_DELAY):
+    """Pide mandar a la web la lista de tickets de Foco Donor abiertos. Nunca frena ni rompe los tickets en Discord."""
+    try:
+        task = focoweb_state["task"]
+        if task is not None and not task.done():
+            focoweb_state["dirty"] = True
+            return
+        focoweb_state["task"] = asyncio.create_task(_focoweb_worker(delay))
+    except RuntimeError:                             # sin loop de asyncio (pruebas)
+        pass
+
+
+async def _focoweb_worker(delay: float):
+    import ctaweb
+    import focoweb
+    retried = False
+    while True:
+        await asyncio.sleep(delay)
+        focoweb_state["dirty"] = False
+        try:
+            key = await asyncio.to_thread(ctaweb.bot_key, DB_PATH)
+            if not key:
+                if not focoweb_state["warned"]:
+                    focoweb_state["warned"] = True
+                    print("[focoweb] sin clave del bot (/clave-specs o SMOGG_SPECS_KEY): los tickets de foco no se mandan a la web")
+                return
+            guild = bot.get_guild(GUILD_ID)
+            if guild is None:
+                return
+
+            def name_of(uid: int):
+                m = guild.get_member(uid)
+                return m.display_name if m is not None else None
+
+            chans = [(ch.topic, ch.created_at.isoformat() if ch.created_at else None)
+                     for ch in guild.text_channels if ch.topic and ch.topic.startswith(f"{FOCO_TOPIC_PREFIX}|")]
+            tickets = focoweb.build_tickets(chans, name_of)
+            if tickets != focoweb_state["sent"]:
+                await asyncio.to_thread(focoweb.push, tickets, key)
+                focoweb_state["sent"] = tickets
+        except Exception as exc:
+            print(f"[focoweb] no pude mandar los tickets de foco a la web: {exc!r}")
+            if not retried:
+                retried, delay = True, FOCOWEB_RETRY
+                continue
+        if not focoweb_state["dirty"]:
+            break
+        delay = FOCOWEB_DELAY
 
 
 async def cta_close_run(run_id: int, reason="timeout"):
@@ -9853,6 +9911,7 @@ async def on_ready():
         try:
             restore_persistent_state(guild)
             bot._persistent_state_loaded = True
+            focoweb_request_push(1.0)
             print(f"✅ SQLite restaurado: {len(timers)} timers y {len(ticket_images)} imágenes de postulación")
         except Exception as exc:
             print(f"❌ Error restaurando SQLite: {exc}")
