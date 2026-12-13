@@ -11,6 +11,7 @@ from discord.ext import commands
 import economy_db as eco
 import botsettings as bs
 import splits_db as sdb
+import warnings_sys as ws
 import bombs_db as bdb
 import ctautil as cu
 import killboard_db as kbdb
@@ -640,6 +641,7 @@ class SplitsCog(commands.Cog):
 
     async def cog_load(self):
         await self.run(sdb.init_schema)
+        await self.run(ws.init_schema)                       # tabla de warnings (penalizaciones de split)
         self.bot.add_view(SplitPanelView(self))
         self.bot.add_view(SplitEditingPanelView(self))
         self.bot.add_view(SplitClosedPanelView(self))
@@ -1386,7 +1388,8 @@ class SplitsCog(commands.Cog):
                 return await interaction.followup.send("ℹ️ Ese split ya estaba cerrado.", ephemeral=True)
             old_pay = await self.run(sdb.get_payouts, split_id, s.pay_round) if s.pay_round > 0 else {}
             try:
-                calc, paid, ops = await asyncio.to_thread(sdb.pay_out, self.db_path, s, interaction.user.id)
+                pen = await self.run(ws.claim_split_penalties, s.guild_id, split_id, set(s.people) | set(s.half))
+                calc, paid, ops = await asyncio.to_thread(sdb.pay_out, self.db_path, s, interaction.user.id, pen.keys())
             except Exception:
                 traceback.print_exc()
                 return await interaction.followup.send(
@@ -1408,7 +1411,8 @@ class SplitsCog(commands.Cog):
             await self._post_adjustment(s, old_pay, paid, interaction.user.id)
             await self._archive_thread(s)
             return await interaction.followup.send("✅ Edición confirmada: se restó lo anterior y se repartió de nuevo.", ephemeral=True)
-        await self._post_result(s, calc, paid, interaction.user.id)
+        await self._post_result(s, calc, paid, interaction.user.id, pen)
+        await self._notify_penalties(s, calc, pen)
         await self._archive_thread(s)
         await interaction.followup.send("✅ Split cerrado y pagado. La lista quedó en el hilo.", ephemeral=True)
 
@@ -1710,7 +1714,23 @@ class SplitsCog(commands.Cog):
         text = await self._add_to_half(interaction.user, interaction.channel.id if interaction.channel else None, id, members)
         await _say(interaction, text) if text[:1] in "❌🔒ℹ" else await interaction.response.send_message(text, allowed_mentions=NO_MENTIONS)
 
-    async def _post_result(self, s: sdb.Split, calc: sdb.Calc, paid: Dict[int, int], actor_id: int):
+    async def _notify_penalties(self, s: sdb.Split, calc: sdb.Calc, pen: Dict[int, Tuple[str, bool]]):
+        """MD a quien perdió su parte por un warning con penalización (solo la primera vez que se consume)."""
+        for uid, (reason, new) in pen.items():
+            if not new:
+                continue
+            share = calc.per_half if uid in s.half and uid not in s.people else calc.per_person
+            user = self.bot.get_user(uid)
+            try:
+                user = user or await self.bot.fetch_user(uid)
+                await user.send(f"🔒 Se cerró el split **{s.title}** (#{s.id}). Tu parte era {self.money(share)}.\n"
+                                f"⚠️ **No recibís tu parte de este split** por un warning con penalización.\n"
+                                f"**Motivo:** {discord.utils.escape_markdown(reason)}", allowed_mentions=NO_MENTIONS)
+            except Exception as exc:
+                print(f"⚠️ Split #{s.id}: no pude mandarle MD de penalización a {uid}: {exc!r}")
+
+    async def _post_result(self, s: sdb.Split, calc: sdb.Calc, paid: Dict[int, int], actor_id: int, pen=None):
+        pen = pen or {}
         th = await self._get_channel(s.thread_id)
         if th is None:
             return
@@ -1726,9 +1746,12 @@ class SplitsCog(commands.Cog):
                 extra = f" (parte {fmt(calc.per_person)} + tax looter {fmt(calc.looter_taxes[u])})"
             if s.is_ava and u in s.scouts:
                 extra = f" (parte {fmt(calc.per_person)} + pago de scout {fmt(s.scout_pay)})"
+            if u in pen:
+                extra += " (sin parte: warning con penalización)"
             lines.append(f"• <@{u}> → +{self.money(amount)}{extra}")
         for u in s.half:
-            lines.append(f"• <@{u}> → +{self.money(paid.get(u, 0))} (mitad de la parte)")
+            tag = " (sin parte: warning con penalización)" if u in pen else ""
+            lines.append(f"• <@{u}> → +{self.money(paid.get(u, 0))} (mitad de la parte){tag}")
         for u in ([x for x in s.scouts if x not in s.people and x not in s.half] if s.is_ava else []):
             if paid.get(u):
                 lines.append(f"• <@{u}> → +{self.money(paid[u])} (pago de scout {fmt(s.scout_pay)})")

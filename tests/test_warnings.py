@@ -48,6 +48,14 @@ class Warnings(DiscordBase):
         run(self.cog.warnings.callback(self.cog, i, self.alice))
         self.assertIn("no tiene warnings", i.response.sent[0][1]["embed"].description)
 
+    def test_penalty_option(self):
+        i = self.inter(self.stf)
+        run(self.cog.warning.callback(self.cog, i, self.bob, "faltó", True))
+        self.assertIn("MD", i.text)                                  # intenta avisarle por MD
+        self.assertEqual(w.list_warnings(self.db, GUILD_ID, self.bob.id)[0]["penalty"], 1)
+        run(self.cog.warning.callback(self.cog, self.inter(self.stf), self.alice, "otra"))
+        self.assertEqual(w.list_warnings(self.db, GUILD_ID, self.alice.id)[0]["penalty"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

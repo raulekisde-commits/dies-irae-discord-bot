@@ -102,6 +102,24 @@ class SplitMathTests(unittest.TestCase):
         with self.assertRaises(sdb.SplitError):
             sdb.parse_money("12abc", field_name="x")
 
+    def test_warning_penalty_loses_share_once(self):
+        import warnings_sys as ws
+        ws.init_schema(self.db)
+        ws.add_warning(self.db, 1, 2, "no fue a la CTA", 9, penalty=True)
+        ws.add_warning(self.db, 1, 3, "sin penalización", 9)
+        sid = self.make(people=(1, 2, 3), total=900, repair=0)
+        s = sdb.get_split(self.db, sid)
+        pen = ws.claim_split_penalties(self.db, 1, sid, s.people)
+        self.assertEqual(pen, {2: ("no fue a la CTA", True)})
+        self.assertEqual(ws.claim_split_penalties(self.db, 1, sid, s.people), {2: ("no fue a la CTA", False)})   # reintento: misma, no otra
+        calc, paid, _ops = sdb.pay_out(self.db, s, 7, pen.keys())
+        self.assertEqual(calc.people, 3)                                                  # cuenta para el dividendo
+        self.assertNotIn(2, paid)
+        self.assertEqual(eco.get_balance(self.db, 2), 0)
+        self.assertEqual(eco.get_balance(self.db, 1), calc.per_person)
+        sid2 = self.make(people=(2,), total=100, repair=0)                                # se consume en un solo split
+        self.assertEqual(ws.claim_split_penalties(self.db, 1, sid2, [2]), {})
+
     def test_close_flow_is_idempotent_and_locks_edits(self):
         sid = self.make(people=(1, 2), looters=(3,), total=1000)
         sdb.set_looter(self.db, sid, 3, looted=1000)
