@@ -4826,6 +4826,14 @@ def _cta_parse_dt(value: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+CTA_NO_TIMER_CLOSE = datetime(9999, 1, 1, tzinfo=timezone.utc)   # /cta sin tiempo: closes_at queda acá hasta que se cierra con el botón
+
+
+def cta_has_timer(run) -> bool:
+    """False en las /cta sin tiempo (la inscripción se cierra con el botón «Cerrar inscripciones»)."""
+    return _cta_parse_dt(run["closes_at"]) < CTA_NO_TIMER_CLOSE
+
+
 @contextlib.contextmanager
 def db_immediate():
     """Transacción SQLite con bloqueo de escritura inmediato (evita carreras entre inscripciones)."""
@@ -5259,8 +5267,9 @@ def cta_board_specs(run: dict) -> list:
     if is_open:
         closes = _cta_parse_dt(run["closes_at"])
         thread_ref = f"<#{run['thread_id']}>" if run.get("thread_id") else ("el hilo de este contenido" if run.get("kind") == "content" else "el hilo de esta CTA")
-        status = (f"🟢 **Inscripciones abiertas** · cierran <t:{int(closes.timestamp())}:R>\n"
-                  f"Para anotarte, escribí el número de tu posición en {thread_ref}.")
+        status = ((f"🟢 **Inscripciones abiertas** · cierran <t:{int(closes.timestamp())}:R>\n" if cta_has_timer(run) else
+                   "🟢 **Inscripciones abiertas** · las cierra quien publicó la CTA o el Council\n")
+                  + f"Para anotarte, escribí el número de tu posición en {thread_ref}.")
     elif run.get("final_state") == "finished":
         status = f"🏁 **{cta_word(run)} finalizado** · esta es la composición final" if run.get("kind") == "content" else "🏁 **CTA finalizada** · esta es la composición final"
     else:
@@ -5366,7 +5375,8 @@ def cta_instructions_text(run: dict, total: int) -> str:
          if cu.locked_parties(json.loads(run["snapshot_json"])) else "") +
         ("• ⚔ En la **Party 3 y 4** los **DPS** se habilitan cuando se completen los demás roles de esas parties.\n"
          if json.loads(run["snapshot_json"]).get("dps_last") else "") +
-        f"• Las inscripciones cierran <t:{int(closes.timestamp())}:R>.\n"
+        (f"• Las inscripciones cierran <t:{int(closes.timestamp())}:R>.\n" if cta_has_timer(run) else
+         "• Las inscripciones las cierra quien publicó la CTA o el Council con el botón «Cerrar inscripciones».\n") +
         f"• La lista de parties y el contador de anotados están en el panel principal, arriba del hilo. Se actualiza sola.\n"
         f"• Al cerrar la inscripción se arma el hilo del split con la lista de anotados."
     )
@@ -5374,8 +5384,9 @@ def cta_instructions_text(run: dict, total: int) -> str:
 
 def cta_commands_text(run: dict) -> str:
     """Comandos «!» del hilo de la CTA, con una línea de qué hace cada uno (se publica al abrir el hilo)."""
-    cmds = [("`!agregartiempo [minutos]`", "suma tiempo a la inscripción (10 min si no ponés cuántos; ej: `!agregartiempo 15` o `1h`)."),
-            ("`!voice`", "quién está en el canal de voz sin anotarse y quién está anotado sin estar en voz.")]
+    cmds = ([("`!agregartiempo [minutos]`", "suma tiempo a la inscripción (10 min si no ponés cuántos; ej: `!agregartiempo 15` o `1h`).")]
+            if cta_has_timer(run) else [])
+    cmds += [("`!voice`", "quién está en el canal de voz sin anotarse y quién está anotado sin estar en voz.")]
     if run.get("kind") != "content":
         cmds += [("`!cerrarparties <números>`", "cierra parties hasta que las demás estén completas (ej: `!cerrarparties 4 5`)."),
                  ("`!abrirparties [números]`", "abre las parties cerradas (sin números, todas; ej: `!abrirparties 5`)."),
@@ -5665,9 +5676,10 @@ async def cta_close_run(run_id: int, reason="timeout"):
     run = cta_run_get(run_id)
     if not run or run["status"] != "open":
         return
+    now_iso = cta_now_iso()
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        cur = conn.execute("UPDATE cta_runs SET status='closed', closed_at=? WHERE id=? AND status='open'",
-                           (cta_now_iso(), run_id))
+        cur = conn.execute("UPDATE cta_runs SET status='closed', closed_at=?, closes_at=? WHERE id=? AND status='open'",
+                           (now_iso, run["closes_at"] if cta_has_timer(run) else now_iso, run_id))
         changed = cur.rowcount
         conn.commit()
     if not changed:
@@ -7132,6 +7144,8 @@ async def cta_extend_close(run: dict, member, arg: Optional[str]):
         return False, "🔒 Solo Staff, Caller y Council pueden agregar tiempo.", 0, None
     if run["status"] != "open":
         return False, "🔒 Las inscripciones de esta CTA ya cerraron: no se puede agregar tiempo.", 0, None
+    if not cta_has_timer(run):
+        return False, "⏱️ Esta CTA no tiene tiempo: las inscripciones se cierran con el botón «Cerrar inscripciones» del panel.", 0, None
     try:
         extra = cu.parse_extra_minutes(arg)
     except ValueError as exc:
@@ -7710,9 +7724,15 @@ class CTAPanelView(discord.ui.View):
             ab = discord.ui.Button(label=f"Cancelar {word}", emoji="🛑", style=discord.ButtonStyle.danger, custom_id=f"cta:abort:{run_id}")
             fin.callback, ab.callback = self.finish_callback, self.abort_callback
             if not closed:                                       # solo mientras la inscripción sigue abierta
-                addt = discord.ui.Button(label="Agregar tiempo", emoji="⏱️", style=discord.ButtonStyle.secondary, custom_id=f"cta:addtime:{run_id}")
-                addt.callback = self.addtime_callback
-                self.add_item(addt)
+                run = cta_run_get(int(run_id))
+                if run is None or cta_has_timer(run):
+                    addt = discord.ui.Button(label="Agregar tiempo", emoji="⏱️", style=discord.ButtonStyle.secondary, custom_id=f"cta:addtime:{run_id}")
+                    addt.callback = self.addtime_callback
+                    self.add_item(addt)
+                else:                                            # /cta sin tiempo: la inscripción se cierra a mano
+                    cls = discord.ui.Button(label="Cerrar inscripciones", emoji="🔒", style=discord.ButtonStyle.primary, custom_id=f"cta:closesignup:{run_id}")
+                    cls.callback = self.closesignup_callback
+                    self.add_item(cls)
             self.add_item(fin)
             self.add_item(ab)
 
@@ -7725,6 +7745,17 @@ class CTAPanelView(discord.ui.View):
         if run["status"] != "open":
             return await interaction.response.send_message("🔒 Las inscripciones de esta CTA ya cerraron: no se puede agregar tiempo.", ephemeral=True)
         await interaction.response.send_modal(CTAAddTimeModal(int(self.run_id)))
+
+    async def closesignup_callback(self, interaction: discord.Interaction):
+        run = cta_run_get(self.run_id)
+        if not run:
+            return await interaction.response.send_message("No encontré esta CTA.", ephemeral=True)
+        if not (interaction.user.id == int(run["created_by"]) or is_council_or_admin(interaction.user)):
+            return await interaction.response.send_message("🔒 Solo quien publicó la CTA o el Council pueden cerrar las inscripciones.", ephemeral=True)
+        if run["status"] != "open":
+            return await interaction.response.send_message("🔒 Las inscripciones de esta CTA ya están cerradas.", ephemeral=True)
+        await interaction.response.send_message("🔒 Inscripciones cerradas. Se crea el panel de stats con las tareas del killboard.", ephemeral=True)
+        await cta_close_run(int(self.run_id), reason=f"closed_by:{interaction.user.id}")
 
     async def mybuild_callback(self, interaction: discord.Interaction):
         await cta_show_my_build(interaction, self.run_id)
@@ -9071,9 +9102,9 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
         except Exception:
             return None, "❌ No encuentro el canal de CTA."
     now = datetime.now(timezone.utc)
-    close_at = now + timedelta(minutes=minutes)
+    close_at = now + timedelta(minutes=minutes) if kind == "content" else CTA_NO_TIMER_CLOSE   # /cta: sin tiempo, se cierra con el botón
     existing = [r["title"] for r in db_fetchall("SELECT title FROM cta_runs WHERE guild_id=? AND title IS NOT NULL AND status<>'error'", (guild.id,))]
-    base = " ".join(title_override.split())[:80] if title_override and title_override.strip() else cu.base_title(close_at)
+    base = " ".join(title_override.split())[:80] if title_override and title_override.strip() else cu.base_title(close_at if kind == "content" else now)
     if kind == "content" and base.startswith("CTA "):            # /content: «Contenido dd/mm HH UTC»
         base = "Contenido " + base[4:]
     title = cu.unique_title(base, existing)
@@ -9171,22 +9202,18 @@ async def cta_run_scheduled():
 
 @bot.tree.command(name="cta", description="Publicar una CTA usando una composición guardada", guild=GUILD_OBJ)
 @app_commands.describe(nombre="Nombre de la composición",
-                       tiempo=f"Duración de las inscripciones: HH:MM o minutos (mínimo {CTA_MIN_MINUTES}, por defecto {CTA_DEFAULT_MINUTES} minutos)",
-                       titulo="Título (opcional). Por defecto: fecha y hora UTC redondeada del cierre, ej. CTA 31/10 22 UTC",
+                       titulo="Título (opcional). Por defecto: fecha y hora UTC redondeada de publicación, ej. CTA 31/10 22 UTC",
                        programar="Hora UTC HH:MM para publicarla más tarde con @everyone y @here (opcional)",
                        cerrar_parties="Parties cerradas hasta que las demás estén completas, ej: 4,5 (se abren antes con !abrirparties)",
                        dps_al_final="true = en la Party 3 y 4 los DPS se habilitan cuando el resto de roles de esas parties está completo")
-async def cta_command(interaction: discord.Interaction, nombre: str, tiempo: Optional[str] = None,
+async def cta_command(interaction: discord.Interaction, nombre: str,
                       titulo: Optional[str] = None, programar: Optional[str] = None,
                       cerrar_parties: Optional[str] = None, dps_al_final: bool = False):
     if not interaction.guild or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("Este comando solo funciona dentro del servidor.", ephemeral=True)
     if not is_cta_manager(interaction.user):
         return await interaction.response.send_message("No tenés permisos para iniciar una CTA (solo Staff, Caller y Council).", ephemeral=True)
-    try:
-        minutes = cta_parse_duration(tiempo)
-    except ValueError as exc:
-        return await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+    minutes = CTA_DEFAULT_MINUTES                  # /cta ya no tiene tiempo (se ignora al publicar); queda por compatibilidad con las programadas
     if titulo and len(" ".join(titulo.split())) > 80:
         return await interaction.response.send_message("❌ El título puede tener hasta 80 caracteres.", ephemeral=True)
     comp, err = cta_pick_composition(interaction.guild_id, nombre, interaction.user.id)
@@ -9337,7 +9364,8 @@ async def cta_activas(interaction: discord.Interaction):
     for r in rows:
         closes = _cta_parse_dt(r["closes_at"])
         where = f"<#{r['thread_id']}>" if r["thread_id"] else f"<#{r['channel_id']}>"
-        lines.append(f"• CTA **#{r['id']} — {r['composition_name']}** · cierra <t:{int(closes.timestamp())}:R> · {where}")
+        when = f"cierra <t:{int(closes.timestamp())}:R>" if closes < CTA_NO_TIMER_CLOSE else "sin tiempo (cierre con botón)"
+        lines.append(f"• CTA **#{r['id']} — {r['composition_name']}** · {when} · {where}")
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
@@ -9689,7 +9717,7 @@ HELP_SECTIONS = [
     ("🛡️ CTA y composiciones", [
         ("/compo ver-builds nombre [build]", "Miembros", "Muestra las builds de una composición importada de AlbionZvZ: la lista con las posiciones donde se usa cada una y un menú para elegir una y ver su imagen (equipo, comida, poción y habilidades). Con `build` va directo a la imagen. Usa lo ya guardado: no consulta el sitio."),
         ("/compo ver-armaduras nombre", "Miembros", "Cuántas armaduras de placas (pecho) hay en cada party de una composición importada de AlbionZvZ, por ejemplo P1: Royal Armor 3, Judicator Armor 3. Cuenta la build principal de cada posición."),
-        ("/cta nombre [tiempo] [titulo] [programar]", "Staff, Caller, Council", "Publica una CTA en el canal de CTA. Cada posición pide uno de los 11 roles de juego. Dura 40 min por defecto (mínimo 10). El título por defecto es la fecha y hora UTC redondeada del cierre (ej: CTA 31/10 22 UTC). `programar` (HH:MM UTC) la publica más tarde con @everyone y @here. Al cerrar la inscripción se arma el hilo del split y se crea el panel del combatlog con su tarea; al cerrar la CTA se crea la tarea del split. El rol Bomb se anota escribiendo `bomb` en el hilo de la CTA (y se desanota con `- bomb`); van al split y cuentan como anotados, en una lista aparte del panel. El rol Combat Looter se anota con `cl` (y se desanota con `- cl`) y entra al split como looter. Staff, Caller y Council pueden anotar o sacar a otros con «@persona bomb», «@persona cl», «@persona - bomb» o «@persona - cl». Al cerrar o cancelar la CTA se borra su hilo."),
+        ("/cta nombre [titulo] [programar]", "Staff, Caller, Council", "Publica una CTA en el canal de CTA. Cada posición pide uno de los 11 roles de juego. No tiene tiempo: las inscripciones las cierra quien la publicó o el Council con el botón «Cerrar inscripciones» (ahí se crea el panel de stats con las tareas del killboard). El título por defecto es la fecha y hora UTC redondeada de publicación (ej: CTA 31/10 22 UTC). `programar` (HH:MM UTC) la publica más tarde con @everyone y @here. Al cerrar la inscripción se arma el hilo del split y se crea el panel del combatlog con su tarea; al cerrar la CTA se crea la tarea del split. El rol Bomb se anota escribiendo `bomb` en el hilo de la CTA (y se desanota con `- bomb`); van al split y cuentan como anotados, en una lista aparte del panel. El rol Combat Looter se anota con `cl` (y se desanota con `- cl`) y entra al split como looter. Staff, Caller y Council pueden anotar o sacar a otros con «@persona bomb», «@persona cl», «@persona - bomb» o «@persona - cl». Al cerrar o cancelar la CTA se borra su hilo."),
         ("/content nombre [tiempo]", "Content Creator, Council", "Publica una CTA de content en el canal donde se usa el comando: igual que /cta pero sin Bomb ni tareas de combatlog, y su split es split-ava. Solo acepta composiciones creadas con `/compo crear content:True`. Quien la lanza puede terminarla o cancelarla con los botones. En el hilo, el Content Creator anota o saca gente con «@persona 21» / «@persona -21»."),
         ("/cta-admin combatlog titulo", "Staff, Council", "Crea un panel de combatlog suelto (sin CTA) en el canal de combatlog, con su hilo y la copia privada: los botones Subir combatlog, Subir chestlog y Auditar funcionan igual que en el de una CTA."),
         ("/compo ava nombre activar", "Council / Admin", "Marca si el split que sale de esa composición es un split-ava."),
