@@ -200,6 +200,25 @@ class EmboIconoYTopTests(DiscordBase):
         self.assertIn("total -47", emb.footer.text if hasattr(emb.footer, "text") else str(emb.footer))
         self.assertIn("embo", [c.value for c in self.ecog.TOP_CHOICES])
 
+    def test_historial_embo_propio_otro_y_todos(self):
+        embo_db.apply(self.db, user_id=self.alice.id, mode="add", amount=7, actor_id=1, request_key="h1", reason="Depósito A")
+        embo_db.apply(self.db, user_id=self.bob.id, mode="remove", amount=3, actor_id=1, request_key="h2", reason="Retiro B")
+        i = self.inter(self.alice)
+        run(self.ecog.embo_historial.callback(self.ecog, i, None, False))
+        emb = i.response.sent[-1][1]["embed"]
+        self.assertIn("Depósito A", emb.description); self.assertNotIn("Retiro B", emb.description)
+        self.assertIn("`+7`", emb.description)
+        self.assertIn("Solo el staff", self.call("embo_historial", self.alice, self.bob, False))
+        self.assertIn("Solo el staff", self.call("embo_historial", self.alice, None, True))
+        i = self.inter(self.admin)
+        run(self.ecog.embo_historial.callback(self.ecog, i, self.bob, False))
+        self.assertIn("`-3`", i.response.sent[-1][1]["embed"].description)
+        i = self.inter(self.admin)
+        run(self.ecog.embo_historial.callback(self.ecog, i, None, True))
+        desc = i.response.sent[-1][1]["embed"].description
+        self.assertIn("Retiro B", desc.split("\n")[0]); self.assertIn("Depósito A", desc)
+        self.assertIn("No hay movimientos", self.call("embo_historial", self.council, None, False))
+
 
 if __name__ == "__main__":
     unittest.main()
