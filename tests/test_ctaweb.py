@@ -76,6 +76,20 @@ class CtaWebTests(unittest.TestCase):
         with self.assertRaises(compoweb.WebError):
             ctaweb.push({}, "")
 
+    def test_loot(self):
+        with mock.patch("compoweb._smogg_post", return_value={"txt": "a;b", "lines": 2, "dups": 1, "uploaders": 3}) as m:
+            res = ctaweb.fetch_loot(999, 7, "k" * 20)
+        m.assert_called_once()
+        self.assertEqual(m.call_args[0][0], "bot_cta_loot_get")
+        self.assertEqual(m.call_args[0][1], {"p_key": "k" * 20, "p_guild": "999", "p_run": 7})
+        txt, note = ctaweb.loot_summary(res, 7)
+        self.assertEqual(txt, "a;b")
+        self.assertIn("2 líneas", note); self.assertIn("1 duplicadas", note); self.assertIn("3 personas", note)
+        self.assertIsNone(ctaweb.loot_summary({"txt": "  ", "lines": 0}, 7))
+        self.assertIsNone(ctaweb.loot_summary(None, 7))
+        with self.assertRaises(Exception):
+            ctaweb.fetch_loot(999, 7, "")
+
 
 if __name__ == "__main__":
     unittest.main()
