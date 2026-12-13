@@ -1335,6 +1335,65 @@ class EconomyCog(commands.Cog):
     async def embo_set(self, interaction: discord.Interaction, usuario: discord.Member, cantidad: str, motivo: Optional[str] = None):
         await self._embo_op(interaction, "set", usuario, cantidad, motivo)
 
+    EMBO_HISTORY_LIMIT = 100
+
+    @embo_g.command(name="historial", description="Historial de movimientos de embo (tuyo; staff: de otra persona o de todos)")
+    @app_commands.describe(usuario="(Staff) Persona cuyo historial querés ver",
+                           todos="(Staff) true: últimos movimientos de embo de todos")
+    async def embo_historial(self, interaction: discord.Interaction, usuario: Optional[discord.Member] = None,
+                             todos: Optional[bool] = False):
+        try:
+            member = interaction.user
+            if interaction.guild is None or not isinstance(member, discord.Member):
+                return await self._ephemeral(interaction, "❌ Usá este comando dentro del servidor.")
+            target = usuario or member
+            if (todos or target.id != member.id) and not await self.has_command_permission(member, "embo", staff_ok=True):
+                return await self._ephemeral(interaction, "❌ Solo el staff puede ver el historial de embo de otra persona o de todos.")
+
+            def when_txt(created_at: str) -> str:
+                when = datetime.fromisoformat(created_at)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                return f"<t:{int(when.timestamp())}:f>"
+
+            def short(reason: str) -> str:
+                return reason if len(reason) <= 70 else reason[:67] + "…"
+
+            def signed(n: int) -> str:
+                return ("+" if n >= 0 else "-") + eco.format_amount(abs(n))
+
+            if todos:
+                rows = await self._db(embo_db.history_all, self.EMBO_HISTORY_LIMIT)
+                title = f"{self.embo_icon} Historial de embo — todos"
+                lines = [f"{when_txt(d)} · <@{u}> · `{signed(delta)}` · {short(r)} · saldo: `{signed(after)}`"
+                         for d, u, delta, after, r in rows]
+            else:
+                rows = await self._db(embo_db.history, target.id, self.EMBO_HISTORY_LIMIT)
+                title = f"{self.embo_icon} " + ("Tu historial de embo" if target.id == member.id else f"Historial de embo de {target.display_name}")
+                lines = [f"{when_txt(d)} · `{signed(delta)}` · {short(r)} · saldo: `{signed(after)}`"
+                         for d, delta, after, _k, r in rows]
+            if not lines:
+                return await self._ephemeral(interaction, "ℹ️ No hay movimientos de embo.")
+            pages = chunk(lines, 10)
+            embeds = []
+            for n, page in enumerate(pages, start=1):
+                emb = discord.Embed(title=title, description="\n".join(page)[:4000], color=discord.Color.teal())
+                emb.set_footer(text=f"Últimos {len(lines)} movimientos · del más reciente al más antiguo"
+                                    + (f" · Página {n}/{len(pages)}" if len(pages) > 1 else ""))
+                embeds.append(emb)
+            if len(embeds) > 1:
+                view = PagedView(embeds, owner_id=member.id)
+                await interaction.response.send_message(embed=embeds[0], view=view, ephemeral=True, allowed_mentions=NO_MENTIONS)
+                try:
+                    view.message = await interaction.original_response()
+                except Exception:
+                    pass
+            else:
+                await interaction.response.send_message(embed=embeds[0], ephemeral=True, allowed_mentions=NO_MENTIONS)
+        except Exception:
+            traceback.print_exc()
+            await self._ephemeral(interaction, "❌ No pude obtener el historial de embo en este momento.")
+
     @embo_g.command(name="icono", description="(Admin) Cambia el icono del embo (emoji del servidor o común). 'quitar' vuelve a 🍾")
     @app_commands.describe(icono="Emoji (ej: :embo: o 🍾). Escribí 'quitar' para volver al de siempre.")
     async def embo_icono(self, interaction: discord.Interaction, icono: str):

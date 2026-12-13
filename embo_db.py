@@ -162,6 +162,18 @@ def history(db_path: str, user_id: int, limit: int = 15) -> List[Tuple[str, int,
         conn.close()
 
 
+def history_all(db_path: str, limit: int = 100) -> List[Tuple[str, int, int, int, str]]:
+    """Movimientos de embo de todos: (fecha, user_id, delta, balance_after, reason), más recientes primero."""
+    init_schema(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute("SELECT created_at, user_id, delta, balance_after, reason FROM embo_movements "
+                            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [(r["created_at"], int(r["user_id"]), int(r["delta"]), int(r["balance_after"]), r["reason"] or "") for r in rows]
+    finally:
+        conn.close()
+
+
 # ============================================================
 # Importar movimientos del log de la guild (embotelladas depositadas / retiradas)
 # ============================================================
