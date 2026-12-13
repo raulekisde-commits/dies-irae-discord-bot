@@ -127,3 +127,24 @@ def push(payload: dict, key: str):
     if not key:
         raise compoweb.WebError("Falta la clave del bot para la web de Smogg (/clave-specs o SMOGG_SPECS_KEY).")
     return compoweb._smogg_post("bot_cta_push", {"p_key": key, "p_payload": payload})
+
+
+LOOT_WAIT_SECONDS = 240          # al terminar la CTA se espera esto para que lleguen los últimos lotes del recolector
+
+
+def fetch_loot(guild_id: int, run_id: int, key: str) -> dict:
+    """RPC bot_cta_loot_get (migración v22 de la web): mezcla los logs de loot de la CTA. Lanza compoweb.WebError si falla."""
+    import compoweb
+    if not key:
+        raise compoweb.WebError("Falta la clave del bot para la web de Smogg (/clave-specs o SMOGG_SPECS_KEY).")
+    return compoweb._smogg_post("bot_cta_loot_get", {"p_key": key, "p_guild": str(int(guild_id)), "p_run": int(run_id)}, timeout=60)
+
+
+def loot_summary(res, run_id: int) -> Optional[tuple]:
+    """(texto del archivo, resumen) o None si no hay loot para subir."""
+    if not isinstance(res, dict) or not str(res.get("txt") or "").strip():
+        return None
+    lines, dups, ups = _int(res.get("lines")), _int(res.get("dups")), _int(res.get("uploaders"))
+    note = (f"📦 **Loot de la CTA #{run_id}**: {lines} líneas · {dups} duplicadas descartadas · "
+            f"{ups} {'persona aportó' if ups == 1 else 'personas aportaron'} su log.")
+    return str(res["txt"]), note

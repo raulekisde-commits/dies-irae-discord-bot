@@ -6711,6 +6711,8 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
     stats_note = "" if is_content else await cta_create_stats_panel_once(run, actor_id)   # normalmente ya existe desde que cerró la inscripción
     stats_note = (stats_note + " " + await cta_apply_finish_answers(run_id, actor_id, has_killboard, loot, is_content)).strip()
     await cta_post_voice_lists(run_id)                                    # recién ahora hay datos de voz completos
+    if not is_content:
+        cta_spawn(cta_post_loot_file(run))                # loot mezclado de los recolectores, unos minutos después
     await cta_delete_thread(run)                          # el hilo donde se anotaron se borra al cerrar la CTA
     try:
         await cta_refresh_board(run_id)
@@ -6719,6 +6721,36 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
     await cta_refresh_panel(bot, run_id)
     # ya no se crean las tareas «Repartir el split» ni «Revisar el combat log» (ni en /cta ni en /content)
     return f"🏁 **{cta_run_title(run)}** {'cerrado' if is_content else 'cerrada'}. {stats_note}".rstrip(), not is_content   # /content: el mensaje queda en el canal
+
+
+async def cta_post_loot_file(run: dict, wait: Optional[float] = None) -> None:
+    """Al terminar la CTA: espera a que lleguen los últimos lotes de loot, pide a la web el log mezclado y lo sube al canal de la CTA
+    como loot-cta-<id>.txt con un resumen. Sin clave o sin loot no hace nada. Si el bot se reinicia durante la espera, no se sube (no se reintenta)."""
+    import ctaweb
+    run_id = int(run["id"])
+    await asyncio.sleep(ctaweb.LOOT_WAIT_SECONDS if wait is None else wait)
+    key = await asyncio.to_thread(ctaweb.bot_key, DB_PATH)
+    if not key:
+        return
+    res = None
+    for attempt in range(2):
+        try:
+            res = await asyncio.to_thread(ctaweb.fetch_loot, int(run["guild_id"]), run_id, key)
+            break
+        except Exception as exc:
+            print(f"[ctaweb] CTA #{run_id}: no pude pedir el loot a la web (intento {attempt + 1}): {exc!r}")
+            await asyncio.sleep(60)
+    out = ctaweb.loot_summary(res, run_id)
+    if out is None:
+        return
+    txt, note = out
+    channel = bot.get_channel(int(run["channel_id"]))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(run["channel_id"]))
+        except Exception:
+            return
+    await channel.send(note, file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"))
 
 
 def cta_spawn(coro):
