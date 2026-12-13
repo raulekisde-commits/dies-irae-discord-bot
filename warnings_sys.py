@@ -3,7 +3,7 @@ Todo lo que responde es visible solo para quien ejecuta el comando, salvo /warni
 import asyncio
 import os
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import discord
 from discord import app_commands
@@ -34,19 +34,50 @@ def init_schema(db_path: str) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(warnings)")}
+        if "penalty" not in cols:                      # migración: warning con penalización (pierde su parte del próximo split)
+            conn.execute("ALTER TABLE warnings ADD COLUMN penalty INTEGER NOT NULL DEFAULT 0")
+        if "penalty_split_id" not in cols:             # split en el que se consumió la penalización (NULL = pendiente)
+            conn.execute("ALTER TABLE warnings ADD COLUMN penalty_split_id INTEGER")
     finally:
         conn.close()
 
 
-def add_warning(db_path: str, guild_id: int, user_id: int, reason: str, issued_by: int) -> Tuple[int, int]:
+def add_warning(db_path: str, guild_id: int, user_id: int, reason: str, issued_by: int, penalty: bool = False) -> Tuple[int, int]:
     """Devuelve (id del warning, total de warnings de esa persona)."""
     conn = connect(db_path)
     try:
         with write_tx(conn):
-            cur = conn.execute("INSERT INTO warnings(guild_id, user_id, reason, issued_by, created_at) VALUES (?,?,?,?,?)",
-                               (guild_id, user_id, reason, issued_by, utcnow_iso()))
+            cur = conn.execute("INSERT INTO warnings(guild_id, user_id, reason, issued_by, created_at, penalty) VALUES (?,?,?,?,?,?)",
+                               (guild_id, user_id, reason, issued_by, utcnow_iso(), 1 if penalty else 0))
             total = conn.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?", (guild_id, user_id)).fetchone()[0]
             return int(cur.lastrowid), int(total)
+    finally:
+        conn.close()
+
+
+def claim_split_penalties(db_path: str, guild_id: int, split_id: int, user_ids) -> Dict[int, Tuple[str, bool]]:
+    """Penalizaciones que aplican a este split: {usuario: (motivo, recién_consumida)}.
+    Consume (una por persona) la penalización pendiente más vieja y la ata al split; si el split ya la había consumido
+    (reintento o reajuste), la vuelve a devolver sin consumir otra."""
+    ids = {int(u) for u in user_ids}
+    out: Dict[int, Tuple[str, bool]] = {}
+    if not ids:
+        return out
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            for r in conn.execute("SELECT user_id, reason FROM warnings WHERE guild_id=? AND penalty=1 AND penalty_split_id=? ORDER BY id",
+                                  (guild_id, split_id)):
+                if int(r["user_id"]) in ids:
+                    out.setdefault(int(r["user_id"]), (r["reason"], False))
+            for uid in ids - set(out):
+                r = conn.execute("SELECT id, reason FROM warnings WHERE guild_id=? AND user_id=? AND penalty=1 AND penalty_split_id IS NULL "
+                                 "ORDER BY id LIMIT 1", (guild_id, uid)).fetchone()
+                if r is not None:
+                    conn.execute("UPDATE warnings SET penalty_split_id=? WHERE id=?", (split_id, r["id"]))
+                    out[uid] = (r["reason"], True)
+        return out
     finally:
         conn.close()
 
@@ -104,15 +135,27 @@ class WarningsCog(commands.Cog):
         return True
 
     @app_commands.command(name="warning", description="(Staff/Council) Ponerle un warning a alguien")
-    @app_commands.describe(usuario="A quién", razon="Motivo del warning")
+    @app_commands.describe(usuario="A quién", razon="Motivo del warning",
+                           penalizacion="Si es Sí, pierde su parte del próximo split en el que esté (se le avisa por MD)")
     @app_commands.guild_only()
-    async def warning(self, interaction: discord.Interaction, usuario: discord.Member, razon: app_commands.Range[str, 3, REASON_MAX]):
+    async def warning(self, interaction: discord.Interaction, usuario: discord.Member, razon: app_commands.Range[str, 3, REASON_MAX],
+                      penalizacion: bool = False):
         if not await self._gate(interaction):
             return
         if usuario.bot:
             return await self._say(interaction, "❌ No se le pueden poner warnings a un bot.")
-        wid, total = await self.run(add_warning, interaction.guild.id, usuario.id, razon.strip(), interaction.user.id)
-        await self._say(interaction, f"⚠️ Warning **#{wid}** cargado a {usuario.mention} (lleva **{total}**).\n**Motivo:** {discord.utils.escape_markdown(razon.strip())}")
+        motivo = discord.utils.escape_markdown(razon.strip())
+        wid, total = await self.run(add_warning, interaction.guild.id, usuario.id, razon.strip(), interaction.user.id, penalizacion)
+        extra = ""
+        if penalizacion:
+            try:
+                await usuario.send(f"⚠️ Recibiste un **warning** en **{interaction.guild.name}**.\n**Motivo:** {motivo}\n"
+                                   f"Con **penalización**: no vas a recibir tu parte del próximo split en el que estés.",
+                                   allowed_mentions=NO_MENTIONS)
+                extra = "\n📩 Se le avisó por MD (con penalización en el próximo split)."
+            except Exception:
+                extra = "\n⚠️ Penalización cargada, pero no pude mandarle MD (los tiene cerrados)."
+        await self._say(interaction, f"⚠️ Warning **#{wid}** cargado a {usuario.mention} (lleva **{total}**).\n**Motivo:** {motivo}{extra}")
 
     @app_commands.command(name="warnings", description="(Staff/Council) Lista los warnings de alguien (respuesta privada)")
     @app_commands.describe(usuario="De quién")

@@ -941,10 +941,14 @@ def undo_key(split_id: int, user_id: int, rnd: int) -> str:
     return f"{_rk(split_id, rnd)}:undo:{user_id}"
 
 
-def pay_out(db_path: str, s: Split, actor_id: int) -> Tuple[Calc, Dict[int, int], List[str]]:
+def pay_out(db_path: str, s: Split, actor_id: int, skip: Iterable[int] = ()) -> Tuple[Calc, Dict[int, int], List[str]]:
     """Acredita los pagos (idempotente por request_key). Devuelve (cálculo, {usuario: total acreditado}, [op_id nuevos]).
-    Si el split ya se había pagado (reajuste), primero le resta a cada persona lo que recibió en el pago anterior."""
+    Si el split ya se había pagado (reajuste), primero le resta a cada persona lo que recibió en el pago anterior.
+    `skip`: personas penalizadas por warning: cuentan para el dividendo pero no cobran su parte (la pierden)."""
     calc = compute(s)
+    skip = set(skip)
+    people = [u for u in s.people if u not in skip]
+    half = [u for u in s.half if u not in skip]
     rnd = s.pay_round + 1
     paid: Dict[int, int] = {}
     ops: List[str] = []
@@ -956,21 +960,21 @@ def pay_out(db_path: str, s: Split, actor_id: int) -> Tuple[Calc, Dict[int, int]
                                           reason=f"Split {s.title} (#{s.id}): reajuste, se resta lo pagado antes")
                 if res.created:
                     ops.append(res.op_id)
-    if calc.per_person > 0 and s.people:
-        res = eco.apply_operation(db_path, kind="add", actor_id=actor_id, user_ids=s.people, amount=calc.per_person,
+    if calc.per_person > 0 and people:
+        res = eco.apply_operation(db_path, kind="add", actor_id=actor_id, user_ids=people, amount=calc.per_person,
                                   request_key=share_key(s.id, rnd),
                                   reason=f"Split {s.title} (#{s.id}): " + ("parte por persona (reajuste)" if rnd > 1 else "parte por persona"))
         if res.created:
             ops.append(res.op_id)
-        for u in s.people:
+        for u in people:
             paid[u] = paid.get(u, 0) + calc.per_person
-    if calc.per_half > 0 and s.half:
-        res = eco.apply_operation(db_path, kind="add", actor_id=actor_id, user_ids=s.half, amount=calc.per_half,
+    if calc.per_half > 0 and half:
+        res = eco.apply_operation(db_path, kind="add", actor_id=actor_id, user_ids=half, amount=calc.per_half,
                                   request_key=f"{_rk(s.id, rnd)}:half",
                                   reason=f"Split {s.title} (#{s.id}): media parte" + (" (reajuste)" if rnd > 1 else ""))
         if res.created:
             ops.append(res.op_id)
-        for u in s.half:
+        for u in half:
             paid[u] = paid.get(u, 0) + calc.per_half
     if s.is_ava and s.scout_pay > 0:
         for uid in s.scouts:
