@@ -39,17 +39,22 @@ def init_schema(db_path: str) -> None:
             conn.execute("ALTER TABLE warnings ADD COLUMN penalty INTEGER NOT NULL DEFAULT 0")
         if "penalty_split_id" not in cols:             # split en el que se consumió la penalización (NULL = pendiente)
             conn.execute("ALTER TABLE warnings ADD COLUMN penalty_split_id INTEGER")
+        if "photo_url" not in cols:                    # foto opcional del warning con penalización
+            conn.execute("ALTER TABLE warnings ADD COLUMN photo_url TEXT")
+        if "dm_message_id" not in cols:                # MD del warning (para recuperar la foto con un link vigente)
+            conn.execute("ALTER TABLE warnings ADD COLUMN dm_message_id INTEGER")
     finally:
         conn.close()
 
 
-def add_warning(db_path: str, guild_id: int, user_id: int, reason: str, issued_by: int, penalty: bool = False) -> Tuple[int, int]:
+def add_warning(db_path: str, guild_id: int, user_id: int, reason: str, issued_by: int, penalty: bool = False,
+                photo_url: Optional[str] = None) -> Tuple[int, int]:
     """Devuelve (id del warning, total de warnings de esa persona)."""
     conn = connect(db_path)
     try:
         with write_tx(conn):
-            cur = conn.execute("INSERT INTO warnings(guild_id, user_id, reason, issued_by, created_at, penalty) VALUES (?,?,?,?,?,?)",
-                               (guild_id, user_id, reason, issued_by, utcnow_iso(), 1 if penalty else 0))
+            cur = conn.execute("INSERT INTO warnings(guild_id, user_id, reason, issued_by, created_at, penalty, photo_url) VALUES (?,?,?,?,?,?,?)",
+                               (guild_id, user_id, reason, issued_by, utcnow_iso(), 1 if penalty else 0, photo_url))
             total = conn.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?", (guild_id, user_id)).fetchone()[0]
             return int(cur.lastrowid), int(total)
     finally:
@@ -80,6 +85,39 @@ def claim_split_penalties(db_path: str, guild_id: int, split_id: int, user_ids) 
         return out
     finally:
         conn.close()
+
+
+def set_warning_dm(db_path: str, warning_id: int, message_id: int) -> None:
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            conn.execute("UPDATE warnings SET dm_message_id=? WHERE id=?", (message_id, warning_id))
+    finally:
+        conn.close()
+
+
+def penalty_photo(db_path: str, guild_id: int, split_id: int, user_id: int) -> Tuple[Optional[str], Optional[int]]:
+    """(photo_url, dm_message_id) de la penalización consumida por ese split, o (None, None)."""
+    conn = connect(db_path)
+    try:
+        r = conn.execute("SELECT photo_url, dm_message_id FROM warnings WHERE guild_id=? AND user_id=? AND penalty=1 AND penalty_split_id=? "
+                         "ORDER BY id LIMIT 1", (guild_id, user_id, split_id)).fetchone()
+        return (r["photo_url"], r["dm_message_id"]) if r else (None, None)
+    finally:
+        conn.close()
+
+
+async def photo_file(user, photo_url: Optional[str], dm_message_id: Optional[int]):
+    """Devuelve (archivo, url): rearma la foto desde el MD del warning (link vigente); si no se puede, queda la url guardada."""
+    if dm_message_id:
+        try:
+            ch = getattr(user, "dm_channel", None) or await user.create_dm()
+            msg = await ch.fetch_message(dm_message_id)
+            if msg.attachments:
+                return await msg.attachments[0].to_file(), None
+        except Exception:
+            pass
+    return None, photo_url
 
 
 def list_warnings(db_path: str, guild_id: int, user_id: int) -> List[dict]:
@@ -136,22 +174,33 @@ class WarningsCog(commands.Cog):
 
     @app_commands.command(name="warning", description="(Staff/Council) Ponerle un warning a alguien")
     @app_commands.describe(usuario="A quién", razon="Motivo del warning",
-                           penalizacion="Si es Sí, pierde su parte del próximo split en el que esté (se le avisa por MD)")
+                           penalizacion="Si es Sí, pierde su parte del próximo split en el que esté (se le avisa por MD)",
+                           foto="Foto opcional (solo con penalización: va en el MD del warning y en el del split)")
     @app_commands.guild_only()
     async def warning(self, interaction: discord.Interaction, usuario: discord.Member, razon: app_commands.Range[str, 3, REASON_MAX],
-                      penalizacion: bool = False):
+                      penalizacion: bool = False, foto: Optional[discord.Attachment] = None):
         if not await self._gate(interaction):
             return
         if usuario.bot:
             return await self._say(interaction, "❌ No se le pueden poner warnings a un bot.")
+        if foto is not None and not str(getattr(foto, "content_type", "") or "").startswith("image/"):
+            return await self._say(interaction, "❌ La foto tiene que ser una imagen.")
+        if foto is not None and not penalizacion:
+            foto = None                                    # la foto solo se usa con penalización
         motivo = discord.utils.escape_markdown(razon.strip())
-        wid, total = await self.run(add_warning, interaction.guild.id, usuario.id, razon.strip(), interaction.user.id, penalizacion)
+        wid, total = await self.run(add_warning, interaction.guild.id, usuario.id, razon.strip(), interaction.user.id, penalizacion,
+                                    foto.url if foto is not None else None)
         extra = ""
         if penalizacion:
+            if foto is not None:
+                await interaction.response.defer(ephemeral=True)      # bajar la foto puede tardar
             try:
-                await usuario.send(f"⚠️ Recibiste un **warning** en **{interaction.guild.name}**.\n**Motivo:** {motivo}\n"
-                                   f"Con **penalización**: no vas a recibir tu parte del próximo split en el que estés.",
-                                   allowed_mentions=NO_MENTIONS)
+                kw = {"file": await foto.to_file()} if foto is not None else {}
+                msg = await usuario.send(f"⚠️ Recibiste un **warning** en **{interaction.guild.name}**.\n**Motivo:** {motivo}\n"
+                                         f"Con **penalización**: no vas a recibir tu parte del próximo split en el que estés.",
+                                         allowed_mentions=NO_MENTIONS, **kw)
+                if foto is not None and getattr(msg, "id", None):
+                    await self.run(set_warning_dm, wid, msg.id)
                 extra = "\n📩 Se le avisó por MD (con penalización en el próximo split)."
             except Exception:
                 extra = "\n⚠️ Penalización cargada, pero no pude mandarle MD (los tiene cerrados)."

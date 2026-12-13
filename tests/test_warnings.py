@@ -56,6 +56,35 @@ class Warnings(DiscordBase):
         run(self.cog.warning.callback(self.cog, self.inter(self.stf), self.alice, "otra"))
         self.assertEqual(w.list_warnings(self.db, GUILD_ID, self.alice.id)[0]["penalty"], 0)
 
+    def test_penalty_photo_dm(self):
+        sent = []
+
+        class Msg:
+            id = 555
+
+        async def send(content=None, **kw):
+            sent.append((content, kw))
+            return Msg()
+
+        class Foto:
+            content_type, url = "image/png", "https://cdn.example/f.png"
+
+            async def to_file(self):
+                return "FILE"
+
+        self.bob.send = send
+        self.guild.name = "Smogg"
+        run(self.cog.warning.callback(self.cog, self.inter(self.stf), self.bob, "faltó", True, Foto()))
+        self.assertEqual(sent[0][1].get("file"), "FILE")
+        r = w.list_warnings(self.db, GUILD_ID, self.bob.id)[0]
+        self.assertEqual((r["photo_url"], r["dm_message_id"]), ("https://cdn.example/f.png", 555))
+        w.claim_split_penalties(self.db, GUILD_ID, 77, [self.bob.id])
+        self.assertEqual(w.penalty_photo(self.db, GUILD_ID, 77, self.bob.id), ("https://cdn.example/f.png", 555))
+        bad = Foto(); bad.content_type = "text/plain"
+        i = self.inter(self.stf)
+        run(self.cog.warning.callback(self.cog, i, self.alice, "x", True, bad))
+        self.assertIn("imagen", i.text)
+
 
 if __name__ == "__main__":
     unittest.main()

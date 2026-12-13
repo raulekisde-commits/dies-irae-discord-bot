@@ -1723,9 +1723,13 @@ class SplitsCog(commands.Cog):
             user = self.bot.get_user(uid)
             try:
                 user = user or await self.bot.fetch_user(uid)
+                url, mid = await self.run(ws.penalty_photo, s.guild_id, s.id, uid)
+                file, url = await ws.photo_file(user, url, mid)
+                kw = {"file": file} if file is not None else {}
                 await user.send(f"🔒 Se cerró el split **{s.title}** (#{s.id}). Tu parte era {self.money(share)}.\n"
                                 f"⚠️ **No recibís tu parte de este split** por un warning con penalización.\n"
-                                f"**Motivo:** {discord.utils.escape_markdown(reason)}", allowed_mentions=NO_MENTIONS)
+                                f"**Motivo:** {discord.utils.escape_markdown(reason)}" + (f"\n{url}" if url else ""),
+                                allowed_mentions=NO_MENTIONS, **kw)
             except Exception as exc:
                 print(f"⚠️ Split #{s.id}: no pude mandarle MD de penalización a {uid}: {exc!r}")
 
