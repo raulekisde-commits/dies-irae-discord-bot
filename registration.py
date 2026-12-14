@@ -59,6 +59,10 @@ EXEMPT_COMMANDS = {"registrar", "mi_registro", "desvincular", "admin_registro", 
                    "renta"}   # servidor de rentas: ahí nadie está registrado; los permisos los revisa rentas.py
 
 
+# Servidores donde no se exige el registro del main (tienen el suyo): Bounders (World Boss).
+EXEMPT_GUILD_IDS = {int(os.getenv("BND_GUILD_ID", "1509699859635245097") or 0)}
+
+
 MAX_EXPORT_BYTES = 2_000_000
 
 
@@ -1892,6 +1896,8 @@ class RegistrationGate:
         return await asyncio.to_thread(rdb.is_registered, self.db_path, user.id)
 
     async def check_interaction(self, interaction: discord.Interaction) -> bool:
+        if getattr(interaction, "guild_id", None) in EXEMPT_GUILD_IDS:   # otros servidores con su propio control (ej. Bounders)
+            return True
         cmd = getattr(interaction, "command", None)
         name = getattr(cmd, "qualified_name", None) or getattr(cmd, "name", None)
         if await self.allowed(interaction.user, name):

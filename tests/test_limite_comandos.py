@@ -9,11 +9,14 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIMITE = 100
 AVISO = 90          # avisa antes de llegar al tope
+OTROS_SERVIDORES = {"bounders.py"}   # sus comandos se registran en otro servidor: no cuentan para el límite de este
 
 
 def comandos_raiz():
     raiz = []
     for path in sorted(glob.glob(os.path.join(ROOT, "*.py"))):
+        if os.path.basename(path) in OTROS_SERVIDORES:
+            continue
         with open(path, encoding="utf-8") as f:
             tree = ast.parse(f.read())
         nombre = os.path.basename(path)

@@ -246,6 +246,14 @@ except Exception:
     async def setup_rentas(*_a, _imp_err=_imp_err):
         raise RuntimeError('No se pudo importar rentas.py (¿falta subirlo al repo?):\n' + _imp_err)
 try:
+    from bounders import setup_bounders, BND_GUILD_ID
+except Exception:
+    import traceback as _tb
+    _imp_err = _tb.format_exc()
+    BND_GUILD_ID = 1509699859635245097
+    async def setup_bounders(*_a, _imp_err=_imp_err):
+        raise RuntimeError('No se pudo importar bounders.py:\n' + _imp_err)
+try:
     from nodesync import setup_nodesync
 except Exception:
     import traceback as _tb
@@ -634,6 +642,10 @@ async def _report_startup_errors(bot):
         if bot.get_guild(RENT_GUILD_ID) is None:
             rent += " · ⚠️ el bot no está en el servidor de rentas (al entrar sincroniza solo)"
         lines.append(f"🏰 Comandos /renta: {rent}")
+        bnd = STARTUP_INFO.get("bnd_sync", "sin dato")
+        if bot.get_guild(BND_GUILD_ID) is None:
+            bnd += " · ⚠️ el bot no está en el servidor Bounders (al entrar sincroniza solo)"
+        lines.append(f"🐉 Comandos de Bounders (/wb, registro): {bnd}")
         if STARTUP_INFO.get("clamped"):
             lines.append(f"✂️ Descripciones recortadas por ser muy largas: {STARTUP_INFO['clamped']} (revisá el log)")
         if STARTUP_ERRORS:
@@ -689,6 +701,11 @@ class MyBot(commands.Bot):
         # Solo se atienden los eventos del servidor propio: si el bot está invitado a otro, nada de eso toca la lógica de acá
         # (incluye los comandos con prefijo, que viven en on_message).
         if not guildfilter.event_allowed(args, EVENT_GUILD_IDS):
+            # Servidor Bounders (World Boss): sus eventos van solo a su módulo, nunca a la lógica del server main.
+            if guildfilter.event_guild_id(args) == BND_GUILD_ID:
+                cog = self.get_cog("BoundersCog")
+                if cog is not None:
+                    cog.handle_guild_event(event_name, *args)
             return
         return super().dispatch(event_name, *args, **kwargs)
 
@@ -743,6 +760,7 @@ class MyBot(commands.Bot):
             await _safe_setup("cores", setup_cores, self, DB_PATH, GUILD_ID)
             await _safe_setup("nodesync", self._setup_nodesync)
             await _safe_setup("rentas", setup_rentas, self, DB_PATH, RENT_GUILD_ID, RENT_COUNCIL_ROLE_ID)
+            await _safe_setup("bounders", setup_bounders, self, DB_PATH, BND_GUILD_ID, GUILD_ID, COUNCIL_ROLE_ID)
             self.loop.create_task(_report_startup_errors(self))
             print("✅ Wuju Coins y apuestas cargados")
         except Exception as e:
@@ -762,6 +780,13 @@ class MyBot(commands.Bot):
         except Exception as e:
             STARTUP_INFO["rent_sync"] = f"❌ falló la sincronización: {str(e)[:500]}"
             print("❌ Error sync slash commands (servidor de rentas):", e)
+        try:
+            bnd_synced = await self.tree.sync(guild=discord.Object(id=BND_GUILD_ID))
+            STARTUP_INFO["bnd_sync"] = f"✅ {len(bnd_synced)} sincronizado(s)"
+            print(f"✅ Slash commands sincronizados (servidor Bounders): {len(bnd_synced)} comandos")
+        except Exception as e:
+            STARTUP_INFO["bnd_sync"] = f"❌ falló la sincronización: {str(e)[:500]}"
+            print("❌ Error sync slash commands (servidor Bounders):", e)
 
     async def close(self):
         if hasattr(self, "http_session"):
