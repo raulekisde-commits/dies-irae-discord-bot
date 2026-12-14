@@ -6753,6 +6753,39 @@ async def cta_post_loot_file(run: dict, wait: Optional[float] = None) -> None:
     await channel.send(note, file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"))
 
 
+_cta_loot_cache: dict = {}          # run_id -> (momento, respuesta de la web): evita rearmar la mezcla si varios aprietan el botón seguido
+CTA_LOOT_BUTTON_CACHE_SECONDS = 30
+
+
+async def cta_send_loot_log(interaction: discord.Interaction, run_id: Optional[int]):
+    """Botón «Descargar log completo» del mensaje de la CTA: pide a la web el loot mezclado (bot_cta_loot_get) y lo manda como
+    loot-cta-<id>.txt solo a quien apretó (mensaje efímero). Sirve durante y después de la CTA."""
+    import ctaweb
+    run = cta_run_get(run_id) if run_id else None
+    if not run:
+        return await interaction.response.send_message("No encontré esta CTA.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    key = await asyncio.to_thread(ctaweb.bot_key, DB_PATH)
+    if not key:
+        return await interaction.followup.send("El bot no tiene la clave de la web de Smogg, así que no puedo pedir el log. Avisá a staff.", ephemeral=True)
+    now = time.monotonic()
+    cached = _cta_loot_cache.get(int(run_id))
+    if cached and now - cached[0] < CTA_LOOT_BUTTON_CACHE_SECONDS:
+        res = cached[1]
+    else:
+        try:
+            res = await asyncio.to_thread(ctaweb.fetch_loot, int(run["guild_id"]), int(run_id), key)
+        except Exception as exc:
+            print(f"[ctaweb] CTA #{run_id}: no pude pedir el loot a la web (botón): {exc!r}")
+            return await interaction.followup.send("No pude pedirle el log a la web ahora. Probá de nuevo en un minuto.", ephemeral=True)
+        _cta_loot_cache[int(run_id)] = (now, res)
+    out = ctaweb.loot_summary(res, int(run_id))
+    if out is None:
+        return await interaction.followup.send("Todavía no hay loot subido para esta CTA. Los recolectores lo mandan mientras la CTA está en curso.", ephemeral=True)
+    txt, note = out
+    await interaction.followup.send(note, file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"), ephemeral=True)
+
+
 def cta_spawn(coro):
     """Tarea en segundo plano que no se pierde (referencia en cta_role_tasks) y deja el error en el log."""
     async def runner():
@@ -7750,6 +7783,9 @@ class CTAPanelView(discord.ui.View):
             where = discord.ui.Button(label="¿Estoy anotado?", emoji="📌", style=discord.ButtonStyle.secondary, custom_id=f"cta:mysignup:{run_id}")
             where.callback = self.mysignup_callback
             self.add_item(where)
+            lootb = discord.ui.Button(label="Descargar log completo", emoji="📦", style=discord.ButtonStyle.secondary, custom_id=f"cta:lootlog:{run_id}")
+            lootb.callback = self.lootlog_callback
+            self.add_item(lootb)
         if run_id is not None and not final:
             word = "Contenido" if cta_is_content(int(run_id)) else "CTA"
             fin = discord.ui.Button(label=f"{word} terminado", emoji="🏁", style=discord.ButtonStyle.success, custom_id=f"cta:finish:{run_id}")
@@ -7794,6 +7830,9 @@ class CTAPanelView(discord.ui.View):
 
     async def mysignup_callback(self, interaction: discord.Interaction):
         await cta_show_my_signup(interaction, self.run_id)
+
+    async def lootlog_callback(self, interaction: discord.Interaction):
+        await cta_send_loot_log(interaction, self.run_id)
 
     async def finish_callback(self, interaction: discord.Interaction):
         await cta_ask_final(interaction, self.run_id, "finished")
