@@ -656,6 +656,29 @@ def build_detail_lines(build: dict) -> List[Tuple[str, str]]:
     return out
 
 
+def build_inventory(build: dict) -> List[dict]:
+    """Ítems que hay que llevar en la mochila («Swap / llevar en inventario» de la web de Smogg). Vacío si la build no tiene."""
+    b = (build or {}).get("build") or build or {}
+    draft = b.get("draft") or b
+    inv = draft.get("inventory") if isinstance(draft, dict) else None
+    return [it for it in inv if isinstance(it, dict) and it.get("itemId")] if isinstance(inv, list) else []
+
+
+def inventory_text(build: dict, limit: int = 900) -> str:
+    """'2× Great Holy Staff (T8.2), 5× Minor Healing Potion (T2)'; vacío si la build no lleva nada en el inventario."""
+    parts = []
+    for it in build_inventory(build):
+        try:
+            qty = int(it.get("quantity") or 1)
+        except (TypeError, ValueError):
+            qty = 1
+        tier = (it.get("tier") or "").upper()
+        tt = f"{tier}" + (f".{it['enchantment']}" if it.get("enchantment") else "") if tier else ""
+        parts.append((f"{qty}× " if qty > 1 else "") + (it.get("itemName") or it.get("itemId") or "?") + (f" ({tt})" if tt else ""))
+    text = ", ".join(parts)
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
 def build_summary(build: dict) -> Tuple[str, str, str]:
     """(nombre, playstyle, descripción) de una build."""
     b = (build or {}).get("build") or build or {}
@@ -663,9 +686,12 @@ def build_summary(build: dict) -> Tuple[str, str, str]:
     return draft.get("name") or "Build", (draft.get("playstyle") or "").lower(), draft.get("description") or ""
 
 
-def build_caption(comp_name: str, build_name: str, where: str, description: Optional[str], limit: int = 1900) -> str:
-    """Texto que acompaña la imagen de una build: nombre, composición, dónde se usa y la descripción que escribió quien armó la build."""
+def build_caption(comp_name: str, build_name: str, where: str, description: Optional[str], limit: int = 1900, inventory: str = "") -> str:
+    """Texto que acompaña la imagen de una build: nombre, composición, dónde se usa, lo que hay que llevar en el inventario
+    y la descripción que escribió quien armó la build."""
     text = f"🧩 **{build_name}** · {comp_name}\n{where}"
+    if inventory:
+        text += "\n🎒 Llevar en el inventario: " + inventory
     desc = (description or "").strip()
     if desc:
         text += "\n📝 " + desc
