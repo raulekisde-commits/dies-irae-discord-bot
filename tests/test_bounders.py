@@ -131,7 +131,8 @@ class WBTests(Base):
         c.executescript("""CREATE TABLE cta_compositions(id INTEGER PRIMARY KEY, guild_id INT, name TEXT);
             CREATE TABLE cta_slots(id INTEGER PRIMARY KEY, composition_id INT, party_no INT, position_no INT, role_name TEXT, emoji TEXT);
             CREATE TABLE cta_slot_options(slot_id INT, name TEXT);
-            INSERT INTO cta_slots VALUES (1, 7, 1, 2, 'Healer', ''), (2, 7, 1, 1, 'Tank', ''), (3, 7, 2, 1, 'DPS', '');
+            INSERT INTO cta_slots VALUES (1, 7, 1, 2, 'Healer', ''), (2, 7, 1, 1, 'Tank', ''), (3, 7, 2, 1, 'DPS', ''),
+                                         (4, 7, 2, 2, 'Libre', ''), (5, 7, 2, 3, 'libre', '');
             INSERT INTO cta_slot_options VALUES (1, 'Hallowfall'), (1, 'Blight');""")
         c.commit(); c.close()
         pos = bdb.comp_positions(self.db, 7)

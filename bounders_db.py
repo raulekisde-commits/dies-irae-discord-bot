@@ -562,12 +562,17 @@ def _signup(r) -> Signup:
                   r["joined_at"], r["left_at"])
 
 
+FREE_SLOT_NAME = "libre"            # así queda en /compo un puesto de la web sin build: en el /wb no existe
+
+
 def comp_positions(db_path: str, composition_id: int) -> List[dict]:
-    """Posiciones de una composición de /compo (todas las parties en una sola lista), con sus opciones. Numeradas desde 1."""
+    """Posiciones de una composición de /compo (todas las parties en una sola lista), con sus opciones. Numeradas desde 1.
+    Los puestos «Libre» (sin build en la web) se saltean: una party con builds hasta el 9 es de 9 personas."""
     conn = connect(db_path)
     try:
         slots = list(conn.execute("SELECT id, party_no, position_no, role_name, emoji FROM cta_slots WHERE composition_id=? "
                                   "ORDER BY party_no, position_no", (composition_id,)))
+        slots = [s for s in slots if (s["role_name"] or "").strip().casefold() != FREE_SLOT_NAME]
         out = []
         for i, s in enumerate(slots, start=1):
             try:
