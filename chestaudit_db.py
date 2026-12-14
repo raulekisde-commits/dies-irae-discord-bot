@@ -135,7 +135,8 @@ def item_key(name: str, enchant: Optional[int]) -> Tuple[str, Optional[int]]:
 
 
 def is_food(item_id: str) -> bool:
-    return "_MEAL_" in str(item_id or "").upper()
+    iid = str(item_id or "").upper()
+    return "_MEAL_" in iid or iid.startswith("T8_FISH_FRESHWATER_ALL_COMMON")   # esturión de río
 
 
 # ---------- loot logger ----------
