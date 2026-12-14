@@ -535,12 +535,14 @@ class Run:
     created_at: str
     started_at: Optional[str]
     ended_at: Optional[str]
+    comp_id: Optional[int] = None
 
 
 def _run(r) -> Run:
     snap = json.loads(r["snapshot_json"] or "{}")
     return Run(int(r["id"]), int(r["guild_id"]), int(r["channel_id"]), r["message_id"], r["thread_id"], int(r["created_by"]), r["comp_name"],
-               list(snap.get("positions") or []), r["basilisk_pos"], r["status"], r["created_at"], r["started_at"], r["ended_at"])
+               list(snap.get("positions") or []), r["basilisk_pos"], r["status"], r["created_at"], r["started_at"], r["ended_at"],
+               snap.get("comp_id"))
 
 
 @dataclass
@@ -564,14 +566,16 @@ def comp_positions(db_path: str, composition_id: int) -> List[dict]:
     """Posiciones de una composición de /compo (todas las parties en una sola lista), con sus opciones. Numeradas desde 1."""
     conn = connect(db_path)
     try:
-        slots = list(conn.execute("SELECT id, role_name, emoji FROM cta_slots WHERE composition_id=? ORDER BY party_no, position_no", (composition_id,)))
+        slots = list(conn.execute("SELECT id, party_no, position_no, role_name, emoji FROM cta_slots WHERE composition_id=? "
+                                  "ORDER BY party_no, position_no", (composition_id,)))
         out = []
         for i, s in enumerate(slots, start=1):
             try:
                 opts = [o["name"] for o in conn.execute("SELECT name FROM cta_slot_options WHERE slot_id=? ORDER BY rowid", (s["id"],))]
             except sqlite3.OperationalError:
                 opts = []
-            out.append({"no": i, "name": s["role_name"], "emoji": s["emoji"] or "", "options": opts})
+            out.append({"no": i, "name": s["role_name"], "emoji": s["emoji"] or "", "options": opts,
+                        "party": int(s["party_no"]), "pos": int(s["position_no"])})                  # para «Ver mi build»
         return out
     finally:
         conn.close()
@@ -588,13 +592,13 @@ def main_compositions(db_path: str, guild_id: int) -> List[Tuple[int, str]]:
 
 
 def create_run(db_path: str, guild_id: int, channel_id: int, created_by: int, comp_name: str, positions: List[dict],
-               basilisk_pos: Optional[int], now: Optional[datetime] = None) -> Optional[int]:
+               basilisk_pos: Optional[int], now: Optional[datetime] = None, comp_id: Optional[int] = None) -> Optional[int]:
     """None si ya hay un /wb activo."""
     conn = connect(db_path)
     try:
         try:
             cur = conn.execute("INSERT INTO wb_runs(guild_id, channel_id, created_by, comp_name, snapshot_json, basilisk_pos, created_at) "
-                               "VALUES (?,?,?,?,?,?,?)", (guild_id, channel_id, created_by, comp_name, json.dumps({"positions": positions}),
+                               "VALUES (?,?,?,?,?,?,?)", (guild_id, channel_id, created_by, comp_name, json.dumps({"positions": positions, "comp_id": comp_id}),
                                                           basilisk_pos, iso(now or now_dt())))
         except sqlite3.IntegrityError:
             return None
@@ -637,6 +641,17 @@ def run_by_message(db_path: str, message_id: int) -> Optional[Run]:
     try:
         r = conn.execute("SELECT * FROM wb_runs WHERE message_id=?", (message_id,)).fetchone()
         return _run(r) if r else None
+    finally:
+        conn.close()
+
+
+def last_signup(db_path: str, run_id: int, user_id: int) -> Optional[Signup]:
+    """Fila actual de la persona en ese /wb (o la última, si ya terminó)."""
+    conn = connect(db_path)
+    try:
+        r = conn.execute("SELECT * FROM wb_signups WHERE run_id=? AND user_id=? ORDER BY (left_at IS NULL) DESC, id DESC LIMIT 1",
+                         (run_id, user_id)).fetchone()
+        return _signup(r) if r else None
     finally:
         conn.close()
 

@@ -125,6 +125,24 @@ class WBTests(Base):
         self.assertEqual([w.user_id for w in bdb.top_wb(self.db)], [101, 104, 100])
         self.assertEqual([w.user_id for w in bdb.top_basilisk(self.db)], [101])
 
+    def test_ver_mi_build_datos(self):
+        import sqlite3
+        c = sqlite3.connect(self.db)
+        c.executescript("""CREATE TABLE cta_compositions(id INTEGER PRIMARY KEY, guild_id INT, name TEXT);
+            CREATE TABLE cta_slots(id INTEGER PRIMARY KEY, composition_id INT, party_no INT, position_no INT, role_name TEXT, emoji TEXT);
+            CREATE TABLE cta_slot_options(slot_id INT, name TEXT);
+            INSERT INTO cta_slots VALUES (1, 7, 1, 2, 'Healer', ''), (2, 7, 1, 1, 'Tank', ''), (3, 7, 2, 1, 'DPS', '');
+            INSERT INTO cta_slot_options VALUES (1, 'Hallowfall'), (1, 'Blight');""")
+        c.commit(); c.close()
+        pos = bdb.comp_positions(self.db, 7)
+        self.assertEqual([(p["no"], p["name"], p["party"], p["pos"]) for p in pos], [(1, "Tank", 1, 1), (2, "Healer", 1, 2), (3, "DPS", 2, 1)])
+        self.assertEqual(pos[1]["options"], ["Hallowfall", "Blight"])
+        rid = bdb.create_run(self.db, G, 10, 1, "WB", pos, None, comp_id=7)
+        self.assertEqual(bdb.get_run(self.db, rid).comp_id, 7)
+        bdb.take_slot(self.db, rid, 100, "p:2")
+        self.assertEqual(bdb.last_signup(self.db, rid, 100).slot_key, "p:2")
+        self.assertIsNone(bdb.last_signup(self.db, rid, 101))
+
     def test_cancelado_no_suma(self):
         rid = self.run_()
         bdb.take_slot(self.db, rid, 100, "p:1", is_smogg=True)

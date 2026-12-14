@@ -9186,6 +9186,38 @@ compo_ver_builds.autocomplete("nombre")(cta_name_autocomplete)
 compo_ver_builds.autocomplete("build")(cta_build_autocomplete)
 
 
+async def wb_show_build(interaction: discord.Interaction, comp_id: int, pn: int, pos: int, label: str):
+    """Botón «Ver mi build» del /wb (servidor Bounders): misma lógica que la CTA, con la compo de /compo del main."""
+    crow = db_fetchall("SELECT * FROM cta_compositions WHERE id=?", (comp_id,))
+    if not crow:
+        return await interaction.response.send_message(f"Tu slot es **{label}**, pero la composición ya no existe.", ephemeral=True)
+    comp = dict(crow[0])
+    url = comp.get("builds_url")
+    if compoweb is None:
+        return await interaction.response.send_message(f"Tu slot: **{label}**. Las builds no están disponibles ahora." + (f"\n🔗 {url}" if url else ""), ephemeral=True, suppress_embeds=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        parsed = await cta_comp_parsed(comp)
+    except Exception as exc:
+        print(f"WB ver mi build: {exc!r}")
+        return await interaction.followup.send("❌ No pude leer las builds ahora." + (f"\n🔗 {url}" if url else ""), ephemeral=True, suppress_embeds=True)
+    if parsed is None:
+        return await interaction.followup.send(f"Tu slot: **{label}**. Esta composición no tiene builds detalladas." + (f"\n🔗 Builds: {url}" if url else ""), ephemeral=True, suppress_embeds=True)
+    names = _armas.weapon_names(DB_PATH, GUILD_ID)
+    mine = [b for b in compoweb.build_list(parsed, lambda w: names.get(w)) if f"P{pn}-{pos}" in b["positions"]]
+    if not mine:
+        return await interaction.followup.send(f"Tu slot es **{label}**, pero no tiene una build definida en la composición.", ephemeral=True)
+    if len(mine) == 1:
+        return await cta_send_build(interaction, comp, mine[0])
+    emb = discord.Embed(title=f"🧩 Tu slot {label} tiene {len(mine)} builds", color=discord.Color.blurple(),
+                        description="\n".join(f"• **{b['name']}**" for b in mine)[:4000])
+    emb.set_footer(text="Elegí cuál querés ver.")
+    await interaction.followup.send(embed=emb, view=CTABuildPickView(comp, mine), ephemeral=True)
+
+
+bot.cta_build_viewer = wb_show_build          # lo usa bounders.py (no puede importar bot.py)
+
+
 async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_override: Optional[str], creator_id: int, *, scheduled: bool = False,
                       kind: str = "cta", channel=None, lock_p34: bool = False, dps_last: bool = False,
                       locked_parties=()):
