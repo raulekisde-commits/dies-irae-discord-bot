@@ -181,6 +181,10 @@ class WBPanelView(discord.ui.View):
     async def join(self, interaction: discord.Interaction, button):
         await self.cog.on_join(interaction)
 
+    @discord.ui.button(label="Ver mi build", style=discord.ButtonStyle.secondary, custom_id="wb:build", emoji="🧩")
+    async def build(self, interaction: discord.Interaction, button):
+        await self.cog.on_build(interaction)
+
     @discord.ui.button(label="Salir", style=discord.ButtonStyle.secondary, custom_id="wb:leave")
     async def leave(self, interaction: discord.Interaction, button):
         await self.cog.on_leave(interaction)
@@ -269,9 +273,9 @@ class SignupFlow(discord.ui.View):
 class BasiliskSetupView(discord.ui.View):
     """/wb: ¿Basilisk? Sí/No y, si es Sí, en qué slot."""
 
-    def __init__(self, cog: "BoundersCog", user_id: int, comp_name: str, positions: List[dict]):
+    def __init__(self, cog: "BoundersCog", user_id: int, comp_name: str, positions: List[dict], comp_id: Optional[int] = None):
         super().__init__(timeout=180)
-        self.cog, self.user_id, self.comp_name, self.positions = cog, user_id, comp_name, positions
+        self.cog, self.user_id, self.comp_name, self.positions, self.comp_id = cog, user_id, comp_name, positions, comp_id
         yes = discord.ui.Button(label="Basilisk: Sí", style=discord.ButtonStyle.success)
         no = discord.ui.Button(label="Basilisk: No", style=discord.ButtonStyle.secondary)
         yes.callback, no.callback = self._yes, self._no
@@ -283,7 +287,7 @@ class BasiliskSetupView(discord.ui.View):
 
     async def _no(self, interaction: discord.Interaction):
         self.stop()
-        await interaction.response.edit_message(content=await self.cog.publish_run(interaction, self.comp_name, self.positions, None), view=None)
+        await interaction.response.edit_message(content=await self.cog.publish_run(interaction, self.comp_name, self.positions, None, self.comp_id), view=None)
 
     async def _yes(self, interaction: discord.Interaction):
         self.clear_items()
@@ -292,7 +296,7 @@ class BasiliskSetupView(discord.ui.View):
 
         async def chosen(i: discord.Interaction):
             self.stop()
-            await i.response.edit_message(content=await self.cog.publish_run(i, self.comp_name, self.positions, int(sel.values[0])), view=None)
+            await i.response.edit_message(content=await self.cog.publish_run(i, self.comp_name, self.positions, int(sel.values[0]), self.comp_id), view=None)
 
         sel.callback = chosen
         self.add_item(sel)
@@ -587,13 +591,14 @@ class BoundersCog(commands.Cog):
             return await _say(interaction, "❌ Primero elegí la compo con `/wb-compo`.")
         positions = await self.run(bdb.comp_positions, int(comp_id))
         await interaction.response.send_message("¿Este World Boss lleva **Basilisk**?",
-                                                view=BasiliskSetupView(self, interaction.user.id, comps[int(comp_id)], positions), ephemeral=True)
+                                                view=BasiliskSetupView(self, interaction.user.id, comps[int(comp_id)], positions, int(comp_id)), ephemeral=True)
 
-    async def publish_run(self, interaction: discord.Interaction, comp_name: str, positions: List[dict], basilisk_pos: Optional[int]) -> str:
+    async def publish_run(self, interaction: discord.Interaction, comp_name: str, positions: List[dict], basilisk_pos: Optional[int],
+                          comp_id: Optional[int] = None) -> str:
         ch = await self._get_channel(await self.run(bdb.get_setting, "wb_channel"))
         if ch is None:
             return "❌ No encuentro el canal del /wb."
-        run_id = await self.run(bdb.create_run, self.guild_id, ch.id, interaction.user.id, comp_name, positions, basilisk_pos)
+        run_id = await self.run(bdb.create_run, self.guild_id, ch.id, interaction.user.id, comp_name, positions, basilisk_pos, comp_id=comp_id)
         if run_id is None:
             return "❌ Ya hay un World Boss activo."
         run = await self.run(bdb.get_run, run_id)
@@ -784,6 +789,26 @@ class BoundersCog(commands.Cog):
         await self.refresh_panel(run_id)
         who = "Quedaste" if not caller_assign else f"<@{target_id}> quedó"
         return f"✅ {who} anotado en **{_esc(label)}**" + (f" ({'Basilisk' if option == 'basilisk' else _esc(option)})" if option else "") + "."
+
+    async def on_build(self, interaction: discord.Interaction):
+        """«Ver mi build»: la build del slot donde está anotado quien lo toca (misma lógica que /cta)."""
+        mid = getattr(getattr(interaction, "message", None), "id", None)
+        run = await self.run(bdb.run_by_message, mid) if mid else None
+        if run is None:
+            return await _say(interaction, "❌ No encontré este World Boss.")
+        s = await self.run(bdb.last_signup, run.id, interaction.user.id)
+        if s is None:
+            return await _say(interaction, "ℹ️ No estás anotado en este World Boss.")
+        label = slot_label(run, s.slot_key)
+        if not s.slot_key.startswith("p:"):
+            return await _say(interaction, f"ℹ️ Estás en **{_esc(label)}**: ese lugar no tiene build en la compo.")
+        if s.chosen_option == "basilisk":
+            return await _say(interaction, f"🐍 Estás en **{_esc(label)}** como **Basilisk** (sin build).")
+        pos = next((p for p in run.positions if f"p:{p.get('no')}" == s.slot_key), None)
+        viewer = getattr(self.bot, "cta_build_viewer", None)
+        if pos is None or viewer is None or not run.comp_id or pos.get("party") is None:
+            return await _say(interaction, f"ℹ️ Tu slot es **{_esc(label)}**, pero no puedo mostrar la build de este World Boss.")
+        await viewer(interaction, int(run.comp_id), int(pos["party"]), int(pos["pos"]), label)
 
     async def on_leave(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)
