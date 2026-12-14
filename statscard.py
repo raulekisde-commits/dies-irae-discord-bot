@@ -423,6 +423,9 @@ def render(data: dict, avatar: Optional[Image.Image] = None) -> bytes:
     alters = [str(a) for a in (data.get("alters") or [])]
     TH = (64 + 48 * len(gt) + (40 if alters else 0)) if gt else 0    # franja de season (grande), antigüedad (chica) y alters
     H = M + HH + G + CH + G + MH + G + BH + G + OH + (G + TH if TH else 0) + 70
+    wb = data.get("wb")                                              # World Boss: [horas, partys, horas Basilisk, veces Basilisk]
+    if wb:
+        H += 24
     img = _background(H)
     inner_x0, inner_x1 = M, W - M
 
@@ -749,6 +752,10 @@ def render(data: dict, avatar: Optional[Image.Image] = None) -> bytes:
     y += OH + 16
     _gold_rule(img, inner_x0 + 200, inner_x1 - 200, y + 4)
     d = ImageDraw.Draw(img)
+    if wb:                                                           # discreto: una línea chica arriba del pie
+        txt = f"WORLD BOSS  {wb[0]}  ·  {wb[1]} PARTYS" + (f"  ·  BASILISK  {wb[2]} ({wb[3]})" if wb[3] else "")
+        d.text((W / 2, y + 24), txt, font=pf(13, "Medium"), fill=MUTED, anchor="mm")
+        y += 24
     d.text((W / 2, y + 24), "SMOGG  ·  DATOS DE LOS KILLBOARDS CARGADOS POR EL STAFF", font=pf(12, "Medium"), fill=DIM, anchor="mm")
 
     out = img.convert("RGB")
