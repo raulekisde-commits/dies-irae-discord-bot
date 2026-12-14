@@ -78,16 +78,28 @@ def signup_block(roles: Set[int]) -> Optional[str]:
 
 # ---------- /approved list: criterio del bot ----------
 APPROVED_MIN_DAYS = 20              # antigüedad mínima en Smogg/Smogged (sin cortes)
-APPROVED_WEEKS = 4                  # asistencia a CTA de las últimas 4 semanas, con el mínimo de /actividad (7 por semana)
+APPROVED_WEEKS = 4                  # asistencia a CTA de las últimas 4 semanas
+
+
+APPROVED_CTA_FACTOR = 1.5          # 50% más que el mínimo de /actividad (7 por semana → 10,5)
+
+
+def approved_required(f) -> int:
+    """CTA que pide el bot: 1,5 × el mínimo semanal por los días evaluados, sin pasar de las CTA que hubo."""
+    import math
+    import actividad_db as adb
+    need = math.ceil(adb.CTA_WEEKLY_MIN * APPROVED_CTA_FACTOR * float(getattr(f, "dias", 0) or 0) / 7)
+    return min(need, int(getattr(f, "cta_hechas", 0) or 0))
 
 
 def approved_row(f, now) -> dict:
-    """Datos de una persona para /approved list y si el bot la considera aprobada (20 días + cumple el mínimo de CTA)."""
+    """Datos de una persona para /approved list y si el bot la considera aprobada (20 días + 50% más que el mínimo de CTA)."""
     days = int((now - f.ingreso).total_seconds() // 86400) if getattr(f, "ingreso", None) else 0
-    pct = (f.cta_total * 100 // f.cta_pedidas) if f.cta_pedidas else 100
+    req = approved_required(f)
+    pct = (f.cta_total * 100 // req) if req else 100
     return {"user_id": f.user_id, "char": f.char_name or "?", "guild": f.guild or "", "days": days,
-            "cta": f.cta_total, "pedidas": f.cta_pedidas, "pct": pct,
-            "ok": days >= APPROVED_MIN_DAYS and f.cumple}
+            "cta": f.cta_total, "pedidas": req, "pct": pct,
+            "ok": days >= APPROVED_MIN_DAYS and f.cta_total >= req}
 
 
 def sort_approved(rows: List[dict]) -> List[dict]:
@@ -1469,8 +1481,8 @@ class BoundersCog(commands.Cog):
                  f"{_esc(r['guild'])}\n   ⚔️ CTA {r['cta']}/{r['pedidas']} ({r['pct']}%) · 📅 {r['days']} días en la guild"
                  for r in shown]
         title = "Approved: " + ("todos" if todos else "los que el bot no aprueba")
-        foot = (f"{sum(1 for r in rows if r['ok'])}/{len(rows)} cumplen: {APPROVED_MIN_DAYS}+ días en la guild y el mínimo de CTA "
-                f"de /actividad en las últimas {APPROVED_WEEKS} semanas")
+        foot = (f"{sum(1 for r in rows if r['ok'])}/{len(rows)} cumplen: {APPROVED_MIN_DAYS}+ días en la guild y 50% más que el mínimo "
+                f"de CTA de /actividad en las últimas {APPROVED_WEEKS} semanas")
         pages = chunk(lines, 10) or [[]]
         embeds = []
         for n, page in enumerate(pages, start=1):

@@ -42,10 +42,14 @@ class ReglasTests(unittest.TestCase):
     def test_criterio_approved(self):
         import actividad_db as adb
         now = bdb.now_dt()
-        mk = lambda uid, days, kb, ped: adb.Ficha(uid, char_name=f"P{uid}", guild="Smogg", ingreso=now - timedelta(days=days),
-                                                   cta_kb=kb, cta_pedidas=ped)
-        rows = bnd.sort_approved([bnd.approved_row(f, now) for f in (mk(1, 30, 28, 28), mk(2, 10, 28, 28), mk(3, 60, 5, 28), mk(4, 40, 20, 28))])
+        mk = lambda uid, days, kb: adb.Ficha(uid, char_name=f"P{uid}", guild="Smogg", ingreso=now - timedelta(days=days),
+                                              cta_kb=kb, dias=28, cta_hechas=60)
+        # 4 semanas: mínimo 28 CTA, el bot pide 50% más = 42
+        rows = bnd.sort_approved([bnd.approved_row(f, now) for f in (mk(1, 30, 42), mk(2, 10, 50), mk(3, 60, 5), mk(4, 40, 30))])
         self.assertEqual([(r["user_id"], r["ok"]) for r in rows], [(3, False), (4, False), (2, False), (1, True)])
+        self.assertEqual(rows[-1]["pedidas"], 42)
+        pocas = adb.Ficha(5, guild="Smogg", ingreso=now - timedelta(days=30), cta_kb=20, dias=28, cta_hechas=20)
+        self.assertTrue(bnd.approved_row(pocas, now)["ok"])                              # no se pide más de las CTA que hubo
 
     def test_can_bump(self):
         self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, {bnd.ROLE_OFFICER}, 3))
