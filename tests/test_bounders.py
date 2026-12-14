@@ -36,6 +36,16 @@ class ReglasTests(unittest.TestCase):
         self.assertIsNone(bnd.signup_block({bnd.ROLE_APPROVED}))
         self.assertIsNotNone(bnd.signup_block({bnd.ROLE_MIEMBRO, bnd.ROLE_SMOGG}))       # Smogg necesita Approved
         self.assertIsNone(bnd.signup_block({bnd.ROLE_APPROVED, bnd.ROLE_SMOGGED}))
+        self.assertIsNotNone(bnd.signup_block({bnd.ROLE_MIEMBRO, bnd.ROLE_MONASTERY}))   # Monastery necesita Approved
+        self.assertIsNone(bnd.signup_block({bnd.ROLE_APPROVED, bnd.ROLE_MONASTERY}))
+
+    def test_criterio_approved(self):
+        import actividad_db as adb
+        now = bdb.now_dt()
+        mk = lambda uid, days, kb, ped: adb.Ficha(uid, char_name=f"P{uid}", guild="Smogg", ingreso=now - timedelta(days=days),
+                                                   cta_kb=kb, cta_pedidas=ped)
+        rows = bnd.sort_approved([bnd.approved_row(f, now) for f in (mk(1, 30, 28, 28), mk(2, 10, 28, 28), mk(3, 60, 5, 28), mk(4, 40, 20, 28))])
+        self.assertEqual([(r["user_id"], r["ok"]) for r in rows], [(3, False), (4, False), (2, False), (1, True)])
 
     def test_can_bump(self):
         self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, {bnd.ROLE_OFFICER}, 3))

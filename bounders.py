@@ -71,7 +71,28 @@ def signup_block(roles: Set[int]) -> Optional[str]:
         return f"🔒 Para anotarte necesitás el rol <@&{ROLE_APPROVED}> o <@&{ROLE_MIEMBRO}>."
     if roles & {ROLE_SMOGG, ROLE_SMOGGED} and ROLE_APPROVED not in roles:
         return f"🔒 La gente de Smogg / Smogged necesita el rol <@&{ROLE_APPROVED}> para anotarse."
+    if ROLE_MONASTERY in roles and ROLE_APPROVED not in roles:
+        return f"🔒 Con el rol <@&{ROLE_MONASTERY}> necesitás también <@&{ROLE_APPROVED}> para anotarte."
     return None
+
+
+# ---------- /approved list: criterio del bot ----------
+APPROVED_MIN_DAYS = 20              # antigüedad mínima en Smogg/Smogged (sin cortes)
+APPROVED_WEEKS = 4                  # asistencia a CTA de las últimas 4 semanas, con el mínimo de /actividad (7 por semana)
+
+
+def approved_row(f, now) -> dict:
+    """Datos de una persona para /approved list y si el bot la considera aprobada (20 días + cumple el mínimo de CTA)."""
+    days = int((now - f.ingreso).total_seconds() // 86400) if getattr(f, "ingreso", None) else 0
+    pct = (f.cta_total * 100 // f.cta_pedidas) if f.cta_pedidas else 100
+    return {"user_id": f.user_id, "char": f.char_name or "?", "guild": f.guild or "", "days": days,
+            "cta": f.cta_total, "pedidas": f.cta_pedidas, "pct": pct,
+            "ok": days >= APPROVED_MIN_DAYS and f.cumple}
+
+
+def sort_approved(rows: List[dict]) -> List[dict]:
+    """Primero los que el bot no aprueba, de menos a más (asistencia y después antigüedad)."""
+    return sorted(rows, key=lambda r: (r["ok"], r["pct"], r["cta"], r["days"]))
 
 
 def smogg_only_now(run: bdb.Run, signups: List[bdb.Signup], now=None) -> bool:
@@ -1414,6 +1435,54 @@ class BoundersCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     # ============================================================
+    # /approved list
+    # ============================================================
+    def _can_list_approved(self, interaction: discord.Interaction) -> bool:
+        u = interaction.user
+        if self.is_admin(u):
+            return True
+        if interaction.guild_id == self.guild_id:
+            return bool(role_ids(u) & {ROLE_OFFICER, ROLE_RECLUTADOR})
+        return permisos.is_staff_or_council(u)
+
+    async def approved_list(self, interaction: discord.Interaction, todos: bool):
+        if not self._can_list_approved(interaction):
+            return await _say(interaction, "❌ Solo Officer / Reclutador (Bounders) o Staff / Council (Smogg).")
+        guild = self.guild
+        if guild is None:
+            return await _say(interaction, "❌ El bot no está en el servidor Bounders.")
+        await interaction.response.defer(ephemeral=True)
+        import actividad_db as adb
+        now = bdb.now_dt()
+        members = {m.id: m for m in guild.members if not m.bot and ROLE_APPROVED in role_ids(m)}
+        try:
+            fichas = await asyncio.to_thread(adb.build, self.db_path, self.main_guild_id, list(members),
+                                             now - timedelta(weeks=APPROVED_WEEKS), now)
+        except Exception as exc:
+            traceback.print_exc()
+            return await _say(interaction, f"❌ No pude armar la asistencia: {exc}")
+        fam = self.main_family()
+        rows = sort_approved([approved_row(f, now) for f in fichas.values() if (f.guild or "").casefold() in fam])
+        shown = rows if todos else [r for r in rows if not r["ok"]]
+        from paging import PagedView, chunk
+        lines = [f"{'✅' if r['ok'] else '❌'} **{_esc(r['char'])}** · {_esc(members[r['user_id']].name)} (<@{r['user_id']}>) · "
+                 f"{_esc(r['guild'])}\n   ⚔️ CTA {r['cta']}/{r['pedidas']} ({r['pct']}%) · 📅 {r['days']} días en la guild"
+                 for r in shown]
+        title = "Approved: " + ("todos" if todos else "los que el bot no aprueba")
+        foot = (f"{sum(1 for r in rows if r['ok'])}/{len(rows)} cumplen: {APPROVED_MIN_DAYS}+ días en la guild y el mínimo de CTA "
+                f"de /actividad en las últimas {APPROVED_WEEKS} semanas")
+        pages = chunk(lines, 10) or [[]]
+        embeds = []
+        for n, page in enumerate(pages, start=1):
+            e = discord.Embed(title=title, color=GOLD, description="\n".join(page) or "✅ Todos los Approved cumplen el criterio del bot.")
+            e.set_footer(text=foot + (f" · Página {n}/{len(pages)}" if len(pages) > 1 else ""))
+            embeds.append(e)
+        if len(embeds) > 1:
+            await interaction.followup.send(embed=embeds[0], view=PagedView(embeds, owner_id=interaction.user.id), ephemeral=True)
+        else:
+            await interaction.followup.send(embed=embeds[0], ephemeral=True)
+
+    # ============================================================
     # Invitados
     # ============================================================
     def _officer(self, member) -> bool:
@@ -1497,7 +1566,20 @@ def _forget_attempt(db_path: str, req_id: int) -> None:
         conn.close()
 
 
+def _approved_group(cog: "BoundersCog") -> app_commands.Group:
+    """/approved list: va en los dos servidores (Bounders y el main), por eso no vive dentro del cog."""
+    grp = app_commands.Group(name="approved", description="Gente de Smogg/Smogged con rol Approved en Bounders", guild_only=True)
+
+    @grp.command(name="list", description="Approved de Smogg/Smogged: los que el bot no aprueba primero, de menos a más")
+    @app_commands.describe(todos="true = también los que el bot sí aprueba (por defecto, solo los que no)")
+    async def approved_list(interaction: discord.Interaction, todos: bool = False):
+        await cog.approved_list(interaction, todos)
+
+    return grp
+
+
 async def setup_bounders(bot: commands.Bot, db_path: str, guild_id: int, main_guild_id: int, main_council_role_id: int) -> BoundersCog:
     cog = BoundersCog(bot, db_path, guild_id, main_guild_id, main_council_role_id)
     await bot.add_cog(cog, guilds=[discord.Object(id=guild_id)])
+    bot.tree.add_command(_approved_group(cog), guilds=[discord.Object(id=guild_id), discord.Object(id=main_guild_id)])
     return cog
