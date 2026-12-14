@@ -152,6 +152,7 @@ def prefetch(draft: dict) -> None:
     """Baja en paralelo los íconos que faltan (así la primera imagen no tarda minutos)."""
     items = [draft[k] for k in DETAIL_ORDER if draft.get(k)]
     items += [s for it in list(items) for s in (it.get("swaps") or [])]
+    items += [it for it in (draft.get("inventory") or []) if isinstance(it, dict) and it.get("itemId")]   # «llevar en inventario» (web de Smogg)
     jobs = {("i", to_type(it)) for it in items}
     jobs |= {("s", a.get("abilityId")) for it in items for a in (it.get("abilities") or []) if a.get("abilityId")}
     def one(j):
@@ -415,6 +416,41 @@ def _render(data: dict, title: str = "") -> bytes:
             yy += 60
         y += h
     end = max(top + lh, top + dh) + 14
+    inv = [it for it in (draft.get("inventory") or []) if isinstance(it, dict) and it.get("itemId")][:40]
+    if inv:                                               # «Swap / llevar en inventario»: ítems que van en la mochila
+        it_w, it_h, igap = 104, 140, 12
+        per = max(1, (W - 2 * M - 44 + igap) // (it_w + igap))
+        nrows = (len(inv) + per - 1) // per
+        ih = 52 + nrows * (it_h + igap)
+        card(img, (M, end, W - M, end + ih), radius=16)
+        d = ImageDraw.Draw(img)
+        d.text((M + 22, end + 18), "LLEVAR EN EL INVENTARIO (SWAP)", font=font(12, True), fill=DIM)
+        for n, it in enumerate(inv):
+            tx = M + 22 + (n % per) * (it_w + igap)
+            ty = end + 44 + (n // per) * (it_h + igap)
+            card(img, (tx, ty, tx + it_w, ty + it_w), radius=12, fill=(22, 23, 30))
+            put(img, icon_box(to_type(it), 84), tx + 10, ty + 10)
+            d = ImageDraw.Draw(img)
+            try:
+                qty = int(it.get("quantity") or 1)
+            except (TypeError, ValueError):
+                qty = 1
+            if qty > 1:
+                q = f"x{qty}"
+                qw = int(d.textlength(q, font=font(13, True))) + 12
+                d.rounded_rectangle((tx + 6, ty + 6, tx + 6 + qw, ty + 26), radius=6, fill=GOLD)
+                d.text((tx + 6 + qw / 2, ty + 16), q, font=font(13, True), fill=(20, 20, 20), anchor="mm")
+            tier = (it.get("tier") or "").upper()
+            if tier:
+                tt = tier + (f".{it['enchantment']}" if it.get("enchantment") else "")
+                tw = int(d.textlength(tt, font=font(11, True))) + 10
+                d.rounded_rectangle((tx + it_w - 6 - tw, ty + it_w - 24, tx + it_w - 6, ty + it_w - 6), radius=5, fill=(40, 42, 54))
+                d.text((tx + it_w - 6 - tw / 2, ty + it_w - 15), tt, font=font(11, True), fill=MUTED, anchor="mm")
+            nm = it.get("itemName") or "?"
+            while len(nm) > 3 and d.textlength(nm, font=font(12, True)) > it_w:
+                nm = nm[:-2].rstrip() + "…" if not nm.endswith("…") else nm[:-2].rstrip() + "…"
+            d.text((tx + it_w / 2, ty + it_w + 10), nm, font=font(12, True), fill=TEXT, anchor="ma")
+        end += ih + 14
     rv = b.get("regearValueSilver")
     d.text((M, end), f"Valor de regear: {rv:,}".replace(",", ".") if rv else "Valor de regear: no disponible", font=font(15), fill=MUTED)
     d.text((M, end + 26), "Datos de la web de Smogg" if smogg else "Datos de AlbionZvZ · el sitio no informa el encantamiento de armas y armaduras", font=font(12), fill=DIM)

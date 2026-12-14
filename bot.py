@@ -9073,7 +9073,7 @@ async def cta_send_build(interaction: discord.Interaction, comp: dict, meta: dic
 
         try:
             png = await buildcard.render_async(data, meta["name"], on_wait=_avisar)
-            caption = compoweb.build_caption(comp["name"], meta["name"], where, desc)
+            caption = compoweb.build_caption(comp["name"], meta["name"], where, desc, inventory=compoweb.inventory_text(data))
             if waited:
                 return await interaction.edit_original_response(content=caption, attachments=[discord.File(io.BytesIO(png), filename="build.png")])
             return await interaction.followup.send(content=caption, file=discord.File(io.BytesIO(png), filename="build.png"), ephemeral=True)
@@ -9084,6 +9084,9 @@ async def cta_send_build(interaction: discord.Interaction, comp: dict, meta: dic
                         description=f"**{compoweb.PLAYSTYLE_ES.get(play, play.upper() or 'Build')}**" + (f" · {desc[:1000]}" if desc else "") + f"\n{where}")
     for label, text in compoweb.build_detail_lines(data):
         emb.add_field(name=label, value=text[:1000], inline=True)
+    inv = compoweb.inventory_text(data)
+    if inv:
+        emb.add_field(name="🎒 Llevar en el inventario", value=inv[:1000], inline=False)
     draft = data.get("build") or data
     draft = draft.get("draft") or draft
     if draft.get("mainHand"):
