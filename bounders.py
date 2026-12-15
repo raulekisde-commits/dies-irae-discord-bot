@@ -66,6 +66,16 @@ def role_ids(member) -> Set[int]:
     return permisos.role_ids(member)
 
 
+# miembro y Monastery son excluyentes: si el registro da uno, se saca el otro.
+EXCLUSIVE_ROLES = (ROLE_MIEMBRO, ROLE_MONASTERY)
+
+
+def exclusive_drop(granted: Set[int]) -> Set[int]:
+    """Roles a sacar al registrarse según lo que da la guild (vacío si da los dos o ninguno)."""
+    got = granted & set(EXCLUSIVE_ROLES)
+    return set(EXCLUSIVE_ROLES) - got if len(got) == 1 else set()
+
+
 def signup_block(roles: Set[int]) -> Optional[str]:
     """None si puede anotarse al /wb. Approved o miembro; si es Smogg/Smogged, Approved sí o sí."""
     if not roles & {ROLE_APPROVED, ROLE_MIEMBRO}:
@@ -1605,9 +1615,12 @@ class BoundersCog(commands.Cog):
                     except Exception:
                         traceback.print_exc()
         roles = [r for r in (member.guild.get_role(i) for i in (g.role_id, g.perm_role_id)) if r is not None]
+        drop = [r for r in member.roles if r.id in exclusive_drop({g.role_id, g.perm_role_id})]
         try:
             if roles:
                 await member.add_roles(*roles, reason=f"Bounders: registrado en {g.name} como {char_name}")
+            if drop:
+                await member.remove_roles(*drop, reason=f"Bounders: {g.name} da el otro rol (miembro / Monastery son excluyentes)")
         except Exception:
             traceback.print_exc()
         nick = await self._nickname(member, char_name)
@@ -1846,6 +1859,45 @@ class BoundersCog(commands.Cog):
     @pending_loop.before_loop
     async def _before_pending(self):
         await self.bot.wait_until_ready()
+
+    # ============================================================
+    # /permisos-approve y /approve
+    # ============================================================
+    @app_commands.command(name="permisos-approve", description="(Admin) Da permiso para usar /approve con los registrados de una guild")
+    @app_commands.describe(persona="Quién podrá aprobar", guild="Guild del registro")
+    @app_commands.autocomplete(guild=_guild_autocomplete)
+    async def permisos_approve(self, interaction: discord.Interaction, persona: discord.Member, guild: str):
+        if not self.is_admin(interaction.user):
+            return await _say(interaction, "❌ Solo administradores.")
+        g = await self.run(bdb.get_guild, guild)
+        if g is None:
+            return await _say(interaction, f"❌ La guild **{_esc(guild)}** no está habilitada en /registro.")
+        new = await self.run(bdb.add_approver, persona.id, g.name, interaction.user.id)
+        await _say(interaction, f"✅ {persona.mention} puede usar /approve con los registrados en **{_esc(g.name)}**."
+                   if new else f"ℹ️ {persona.mention} ya tenía permiso de approve en **{_esc(g.name)}**.")
+
+    @app_commands.command(name="approve", description="Da el rol Approved a un registrado de tu guild (requiere /permisos-approve)")
+    @app_commands.describe(miembro="Persona registrada en tu guild")
+    async def approve(self, interaction: discord.Interaction, miembro: discord.Member):
+        mine = {n.casefold() for n in await self.run(bdb.approver_guilds, interaction.user.id)}
+        if not mine:
+            return await _say(interaction, "❌ No tenés permiso de approve (lo da un admin con /permisos-approve).")
+        link = await self.run(bdb.get_link, miembro.id)
+        if link is None or link.status != "ok":
+            return await _say(interaction, f"❌ {miembro.mention} no está registrado.")
+        if link.guild_name.casefold() not in mine:
+            return await _say(interaction, f"❌ {miembro.mention} está registrado en **{_esc(link.guild_name)}**, no en tu guild.")
+        role = interaction.guild.get_role(ROLE_APPROVED)
+        if role is None:
+            return await _say(interaction, "❌ No encuentro el rol Approved.")
+        if role in miembro.roles:
+            return await _say(interaction, f"ℹ️ {miembro.mention} ya tiene {role.mention}.")
+        try:
+            await miembro.add_roles(role, reason=f"Bounders: /approve por {interaction.user} ({link.guild_name})")
+        except discord.Forbidden:
+            return await _say(interaction, "❌ No pude dar el rol (permisos del bot).")
+        await _say(interaction, f"✅ {miembro.mention} ahora tiene {role.mention}.")
+        await self._admin_log(f"✅ <@{interaction.user.id}> dio Approved a <@{miembro.id}> ({_esc(link.guild_name)}).")
 
     # ============================================================
     # /approved list
