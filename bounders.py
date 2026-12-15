@@ -379,6 +379,36 @@ class BasiliskSetupView(discord.ui.View):
         await interaction.response.edit_message(content="¿En qué slot va la opción Basilisk?", view=self)
 
 
+class WBCloseActiveView(discord.ui.View):
+    """/wb con un World Boss activo: ¿cerrarlo? Sí/No."""
+
+    def __init__(self, cog: "BoundersCog", user_id: int, run_id: int):
+        super().__init__(timeout=120)
+        self.cog, self.user_id, self.run_id = cog, user_id, run_id
+        yes = discord.ui.Button(label="Sí, cerrarlo", style=discord.ButtonStyle.danger)
+        no = discord.ui.Button(label="No", style=discord.ButtonStyle.secondary)
+        yes.callback, no.callback = self._yes, self._no
+        self.add_item(yes)
+        self.add_item(no)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.user_id
+
+    async def _no(self, interaction: discord.Interaction):
+        self.stop()
+        await interaction.response.edit_message(content="👍 El World Boss activo sigue abierto.", view=None)
+
+    async def _yes(self, interaction: discord.Interaction):
+        self.stop()
+        run = await self.cog.run(bdb.get_run, self.run_id)
+        if run is None or run.status not in ("signup", "running"):
+            return await interaction.response.edit_message(content="ℹ️ Ese World Boss ya no está activo: tirá `/wb` de nuevo.", view=None)
+        await self.cog.run(bdb.cancel_run, run.id)
+        await interaction.response.edit_message(content="✖️ World Boss activo cerrado (no suma stats). Ya podés tirar `/wb` de nuevo.", view=None)
+        await self.cog.refresh_panel(run.id)
+        await self.cog.delete_thread(run)
+
+
 # ============================================================
 # Vistas del registro
 # ============================================================
@@ -666,8 +696,10 @@ class BoundersCog(commands.Cog):
     async def wb_cmd(self, interaction: discord.Interaction):
         if not self.is_caller(interaction.user):
             return await _say(interaction, "❌ Solo Wb Caller o administradores pueden tirar el /wb.")
-        if await self.run(bdb.active_run, self.guild_id):
-            return await _say(interaction, "❌ Ya hay un World Boss activo: tiene que terminar antes de tirar otro.")
+        active = await self.run(bdb.active_run, self.guild_id)
+        if active:
+            return await interaction.response.send_message("⚠️ Ya hay un World Boss activo. ¿Querés cerrarlo?",
+                                                           view=WBCloseActiveView(self, interaction.user.id, active.id), ephemeral=True)
         if not await self.run(bdb.get_setting, "wb_channel"):
             return await _say(interaction, "❌ Primero configurá el canal con `/wb-canal`.")
         comp_id = await self.run(bdb.get_setting, "wb_comp")
