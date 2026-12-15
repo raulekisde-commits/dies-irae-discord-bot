@@ -58,6 +58,18 @@ class ReglasTests(unittest.TestCase):
         self.assertFalse(bnd.can_bump(set(), True, {bnd.ROLE_OFFICER}, 0))
         self.assertFalse(bnd.can_bump(set(), True, {bnd.ROLE_GM}, 0))
         self.assertFalse(bnd.can_bump(set(), False, set(), 0))
+        self.assertFalse(bnd.can_bump(set(), True, set(), 0, occupant_has_scout=True))     # con scout no lo pisa otro con scout...
+        self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, set(), 3, occupant_has_scout=True))  # ...salvo smogg-gm
+
+    def test_parse_thread_cmd(self):
+        p = bnd.parse_thread_cmd
+        self.assertEqual(p("5"), ("join", "p:5"))
+        self.assertEqual(p("#12"), ("join", "p:12"))
+        self.assertEqual(p("Scout"), ("join", "scout"))
+        self.assertEqual(p("bg"), ("join", "bg"))
+        self.assertEqual(p("-3"), ("leave", "p:3"))
+        self.assertEqual(p("-"), ("leave", None))
+        self.assertIsNone(p("hola"))
 
     def test_parse_cambio(self):
         self.assertEqual(bnd.parse_cambio("!cambio"), (True, None))
@@ -103,6 +115,16 @@ class WBTests(Base):
         keys = {s.user_id: s.slot_key for s in bdb.active_signups(self.db, rid)}
         self.assertEqual(keys[300], "p:2")
         self.assertEqual(bdb.leave(self.db, rid, 300), "p:2")
+
+    def test_cambiar_scout(self):
+        rid = self.run_()
+        bdb.take_slot(self.db, rid, 100, "p:1")
+        self.assertEqual(bdb.set_has_scout(self.db, rid, 100, True), "p:1")
+        self.assertTrue(bdb.active_signups(self.db, rid)[0].has_scout)
+        self.assertIsNone(bdb.set_has_scout(self.db, rid, 999, True))
+        bdb.take_slot(self.db, rid, 200, "scout", has_scout=True)
+        with self.assertRaises(bdb.SlotError):                                            # en un lugar de Scout no se saca el scout
+            bdb.set_has_scout(self.db, rid, 200, False)
 
     def test_cambio_y_tiempo(self):
         rid = self.run_(basi=2)

@@ -761,6 +761,37 @@ def leave(db_path: str, run_id: int, user_id: int) -> Optional[str]:
         conn.close()
 
 
+def set_has_scout(db_path: str, run_id: int, user_id: int, value: bool) -> Optional[str]:
+    """Cambia si la persona anotada tiene scout. Devuelve su slot (None si no está anotada).
+    En un lugar de Scout no se puede pasar a «sin scout»."""
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            r = conn.execute("SELECT id, slot_key FROM wb_signups WHERE run_id=? AND user_id=? AND left_at IS NULL", (run_id, user_id)).fetchone()
+            if r is None:
+                return None
+            if not value and str(r["slot_key"]).startswith("scout:"):
+                raise SlotError("Estás en un lugar de Scout: para sacarte el scout primero cambiá de posición.")
+            conn.execute("UPDATE wb_signups SET has_scout=? WHERE id=?", (int(value), r["id"]))
+            return r["slot_key"]
+    finally:
+        conn.close()
+
+
+def comp_url(db_path: str, composition_id: Optional[int]) -> Optional[str]:
+    """Link de la compo en la web (el que se importó con /compo importar), si lo hay."""
+    if not composition_id:
+        return None
+    conn = connect(db_path)
+    try:
+        r = conn.execute("SELECT url FROM compoweb_links WHERE composition_id=?", (int(composition_id),)).fetchone()
+        return (r["url"] or None) if r else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
 def open_vacancy(db_path: str, run_id: int, slot_key: str, actor_id: int, now: Optional[datetime] = None) -> Optional[int]:
     """!cambio: libera un slot durante la actividad. Devuelve el id de quien lo ocupaba (o None si estaba vacío)."""
     now_s = iso(now or now_dt())

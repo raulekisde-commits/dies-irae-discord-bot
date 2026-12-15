@@ -118,13 +118,51 @@ def smogg_only_now(run: bdb.Run, signups: List[bdb.Signup], now=None) -> bool:
     return bdb.smogg_count(signups) < SMOGG_PRIORITY_COUNT
 
 
-def can_bump(actor_roles: Set[int], actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int) -> bool:
-    """smogg-gm pisa cualquier slot. Con scout y mientras haya menos de 3 Scout ocupados, se pisa a quien no sea smogg-gm ni Officer."""
+def can_bump(actor_roles: Set[int], actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int,
+             occupant_has_scout: bool = False) -> bool:
+    """smogg-gm pisa cualquier slot. Con scout y mientras haya lugar de Scout (menos de 3 ocupados), se pisa a quien
+    no tenga scout y no sea smogg-gm ni Officer."""
     if ROLE_GM in actor_roles:
         return True
-    if actor_has_scout and scouts_taken < bdb.SCOUT_LIMIT:
+    if actor_has_scout and scouts_taken < bdb.SCOUT_LIMIT and not occupant_has_scout:
         return not (occupant_roles & {ROLE_GM, ROLE_OFFICER})
     return False
+
+
+def bump_block(actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int, occupant_has_scout: bool) -> str:
+    """Por qué no se puede pisar a quien ocupa el slot (para explicarlo en el hilo)."""
+    if occupant_has_scout:
+        return "tiene scout: solo un smogg-gm puede pisarlo"
+    if occupant_roles & {ROLE_GM, ROLE_OFFICER}:
+        return "es smogg-gm u Officer: no se lo puede pisar"
+    if not actor_has_scout:
+        return "solo se pisa a alguien sin scout si vos tenés scout"
+    return f"ya están ocupados los {bdb.SCOUT_LIMIT} lugares de Scout, así que no se puede pisar"
+
+
+WB_LEAVE_WORDS = {"-", "salir", "cancelar", "baja"}
+
+
+def parse_thread_cmd(text: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
+    """Lo que se escribe en el hilo del /wb (igual que /cta).
+    `5` / `#5` → ("join", "p:5") · `scout` → ("join", "scout") · `bg` → ("join", "bg") · `-5` → ("leave", "p:5")
+    · `-` / `salir` → ("leave", None) · otro texto → None."""
+    t = (text or "").strip().lower()
+    if not t:
+        return None
+    m = re.fullmatch(r"#?\s*(\d{1,3})", t)
+    if m:
+        return "join", f"p:{int(m.group(1))}"
+    if t == "scout":
+        return "join", "scout"
+    if t in ("bg", "bodyguard"):
+        return "join", "bg"
+    m = re.fullmatch(r"[-−–]\s*#?\s*(\d{1,3})", t)
+    if m:
+        return "leave", f"p:{int(m.group(1))}"
+    if t in WB_LEAVE_WORDS:
+        return "leave", None
+    return None
 
 
 def slot_label(run: bdb.Run, key: str) -> str:
@@ -173,21 +211,19 @@ def _esc(s: str) -> str:
 class WBPanelView(discord.ui.View):
     """Botones fijos del panel (persisten entre reinicios: la run se busca por el id del mensaje)."""
 
-    def __init__(self, cog: "BoundersCog"):
+    def __init__(self, cog: "BoundersCog", compo_url: Optional[str] = None):
         super().__init__(timeout=None)
         self.cog = cog
-
-    @discord.ui.button(label="Anotarme", style=discord.ButtonStyle.success, custom_id="wb:join", emoji="✍️")
-    async def join(self, interaction: discord.Interaction, button):
-        await self.cog.on_join(interaction)
+        if compo_url and compo_url.startswith(("http://", "https://")):
+            self.add_item(discord.ui.Button(label="Ver compo", style=discord.ButtonStyle.link, url=compo_url, emoji="📋"))
 
     @discord.ui.button(label="Ver mi build", style=discord.ButtonStyle.secondary, custom_id="wb:build", emoji="🧩")
     async def build(self, interaction: discord.Interaction, button):
         await self.cog.on_build(interaction)
 
-    @discord.ui.button(label="Salir", style=discord.ButtonStyle.secondary, custom_id="wb:leave")
-    async def leave(self, interaction: discord.Interaction, button):
-        await self.cog.on_leave(interaction)
+    @discord.ui.button(label="Tengo / no tengo scout", style=discord.ButtonStyle.secondary, custom_id="wb:scout", emoji="🔭")
+    async def scout(self, interaction: discord.Interaction, button):
+        await self.cog.on_scout_toggle(interaction)
 
     @discord.ui.button(label="Empezar", style=discord.ButtonStyle.primary, custom_id="wb:start", emoji="▶️")
     async def start(self, interaction: discord.Interaction, button):
@@ -268,6 +304,35 @@ class SignupFlow(discord.ui.View):
         self.stop()
         text = await self.cog.commit_signup(self.run_id, interaction.user, self.target_id, self.slot_key, option, self.has_scout, self.replace_user)
         await interaction.response.edit_message(content=text, view=None)
+
+
+class ThreadAskView(discord.ui.View):
+    """Pregunta en el hilo del /wb (¿tenés scout? / ¿qué jugás?): solo la persona preguntada puede contestar."""
+
+    def __init__(self, user_id: int, on_pick, choices: Optional[List[Tuple[str, str]]] = None):
+        super().__init__(timeout=300)
+        self.user_id, self.on_pick = user_id, on_pick
+        if choices is None:
+            yes = discord.ui.Button(label="Sí, tengo scout", style=discord.ButtonStyle.success, emoji="🔭")
+            no = discord.ui.Button(label="No tengo scout", style=discord.ButtonStyle.secondary)
+            yes.callback = lambda i: self._pick(i, True)
+            no.callback = lambda i: self._pick(i, False)
+            self.add_item(yes)
+            self.add_item(no)
+        else:
+            sel = discord.ui.Select(placeholder="¿Qué vas a jugar?", options=[discord.SelectOption(label=l[:100], value=v[:100]) for l, v in choices[:25]])
+            sel.callback = lambda i: self._pick(i, sel.values[0])
+            self.add_item(sel)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await _say(interaction, "❌ Esta pregunta es para otra persona.")
+            return False
+        return True
+
+    async def _pick(self, interaction: discord.Interaction, value):
+        self.stop()
+        await self.on_pick(interaction, value)
 
 
 class BasiliskSetupView(discord.ui.View):
@@ -601,9 +666,15 @@ class BoundersCog(commands.Cog):
         run_id = await self.run(bdb.create_run, self.guild_id, ch.id, interaction.user.id, comp_name, positions, basilisk_pos, comp_id=comp_id)
         if run_id is None:
             return "❌ Ya hay un World Boss activo."
+        creator = interaction.user
+        try:                                                                # quien tira el /wb queda en la posición 1
+            await self.run(bdb.take_slot, run_id, creator.id, "p:1", is_smogg=ROLE_SMOGG in role_ids(creator), assigned_by=creator.id)
+        except bdb.SlotError:
+            traceback.print_exc()
         run = await self.run(bdb.get_run, run_id)
         try:
-            msg = await ch.send(embed=await self.panel_embed(run), view=WBPanelView(self), allowed_mentions=NO_MENTIONS)
+            msg = await ch.send("@everyone @here", embed=await self.panel_embed(run),
+                                view=WBPanelView(self, await self.run(bdb.comp_url, comp_id)), allowed_mentions=PING_ALL)
         except Exception as exc:
             await self.run(bdb.cancel_run, run_id)
             return f"❌ No pude publicar en {ch.mention}: {exc}"
@@ -614,6 +685,8 @@ class BoundersCog(commands.Cog):
         except Exception:
             traceback.print_exc()
         await self.run(bdb.set_run_messages, run_id, msg.id, thread_id)
+        if thread_id:
+            await self.ask_scout_after(await self.run(bdb.get_run, run_id), creator.id)
         return f"✅ World Boss publicado en {ch.mention}." + (f" Basilisk en el slot **{basilisk_pos}**." if basilisk_pos else "")
 
     async def panel_embed(self, run: bdb.Run) -> discord.Embed:
@@ -648,12 +721,19 @@ class BoundersCog(commands.Cog):
         desc.append("")
         desc += lines
         desc.append("")
+        with_scout = sum(1 for s in signups if s.has_scout)
         desc.append(f"**🔭 Scout ({len(scouts)}/{bdb.SCOUT_LIMIT}):** " + (" ".join(f"<@{s.user_id}>" for s in scouts) or "—")
-                    + (f" · 🔁 {len(scout_vac)} libre(s)" if scout_vac else ""))
+                    + (f" · 🔁 {len(scout_vac)} libre(s)" if scout_vac else "") + f" · Anotados con scout: **{with_scout}**")
         desc.append(f"**🛡️ BodyGuard ({len(bgs)}):** " + (" ".join(f"<@{s.user_id}>" for s in bgs) or "—")
                     + (f" · 🔁 {len(bg_vac)} libre(s)" if bg_vac else ""))
+        if run.status in bdb.ACTIVE:
+            desc.append("")
+            desc.append("✍️ Anotate escribiendo en el hilo el **número** de la posición (o `scout` / `bg`). `-` para salir.")
+        creator = await self._member(self.guild, run.created_by)
+        desc.append("")
+        desc.append(f"Para entrar a la party: `/join {getattr(creator, 'display_name', None) or run.created_by}`")
         e = discord.Embed(title=f"🐉 World Boss — {run.comp_name}", description="\n".join(desc)[:4000], color=GOLD)
-        e.set_footer(text=f"WB #{run.id} · tirado por la persona que lo publicó · !cambio para dejar tu lugar durante la actividad")
+        e.set_footer(text=f"WB #{run.id} · !cambio para dejar tu lugar durante la actividad")
         return e
 
     async def refresh_panel(self, run_id: int):
@@ -665,7 +745,8 @@ class BoundersCog(commands.Cog):
             return
         try:
             msg = ch.get_partial_message(run.message_id)
-            await msg.edit(embed=await self.panel_embed(run), view=(WBPanelView(self) if run.status in bdb.ACTIVE else None))
+            view = WBPanelView(self, await self.run(bdb.comp_url, run.comp_id)) if run.status in bdb.ACTIVE else None
+            await msg.edit(embed=await self.panel_embed(run), view=view)
         except Exception:
             traceback.print_exc()
 
@@ -684,17 +765,6 @@ class BoundersCog(commands.Cog):
             await _say(interaction, "❌ Este World Boss ya no está activo.")
             return None
         return run
-
-    async def on_join(self, interaction: discord.Interaction):
-        run = await self._run_from(interaction)
-        if run is None:
-            return
-        block = signup_block(role_ids(interaction.user))
-        if block:
-            return await _say(interaction, block)
-        flow = SignupFlow(self, run.id, interaction.user.id)
-        flow.ask_scout()
-        await interaction.response.send_message("¿Tenés **scout**?", view=flow, ephemeral=True)
 
     async def slot_options(self, run_id: int, actor, target_id: int, has_scout: bool):
         """[(etiqueta, valor 'slot|pisado', descripción)] o un texto de error."""
@@ -724,7 +794,7 @@ class BoundersCog(commands.Cog):
                 out.append((slot_label(run, key), key, "Libre"))
             elif s.user_id != target_id:
                 occ = await self._member(self.guild, s.user_id)
-                if caller_assign or can_bump(aroles, has_scout, role_ids(occ), scouts_taken):
+                if caller_assign or can_bump(aroles, has_scout, role_ids(occ), scouts_taken, s.has_scout):
                     name = getattr(occ, "display_name", str(s.user_id))
                     out.append((slot_label(run, key), f"{key}|{s.user_id}", f"Ocupado por {name}: lo pisás"))
         if has_scout and scouts_taken < bdb.SCOUT_LIMIT:
@@ -771,7 +841,8 @@ class BoundersCog(commands.Cog):
             signups = await self.run(bdb.active_signups, run_id)
             occ = await self._member(self.guild, replace_user)
             scouts_taken = sum(1 for s in signups if s.slot_key.startswith("scout:"))
-            if not can_bump(role_ids(actor), has_scout, role_ids(occ), scouts_taken):
+            occ_scout = any(s.user_id == replace_user and s.has_scout for s in signups)
+            if not can_bump(role_ids(actor), has_scout, role_ids(occ), scouts_taken, occ_scout):
                 return "❌ Ya no podés pisar ese slot."
         try:
             key, replaced = await self.run(bdb.take_slot, run_id, target_id, slot_key, chosen_option=option, has_scout=has_scout,
@@ -810,17 +881,20 @@ class BoundersCog(commands.Cog):
             return await _say(interaction, f"ℹ️ Tu slot es **{_esc(label)}**, pero no puedo mostrar la build de este World Boss.")
         await viewer(interaction, int(run.comp_id), int(pos["party"]), int(pos["pos"]), label)
 
-    async def on_leave(self, interaction: discord.Interaction):
+    async def on_scout_toggle(self, interaction: discord.Interaction):
+        """Botón del panel: cambia si tenés scout o no."""
         run = await self._run_from(interaction)
         if run is None:
             return
-        if run.status == "running":
-            return await _say(interaction, "ℹ️ El World Boss ya empezó: para dejar tu lugar escribí `!cambio` en el canal.")
-        key = await self.run(bdb.leave, run.id, interaction.user.id)
-        if key is None:
-            return await _say(interaction, "ℹ️ No estabas anotado.")
+        mine = next((x for x in await self.run(bdb.active_signups, run.id) if x.user_id == interaction.user.id), None)
+        if mine is None:
+            return await _say(interaction, "ℹ️ No estás anotado: escribí el número de tu posición en el hilo del World Boss.")
+        try:
+            await self.run(bdb.set_has_scout, run.id, interaction.user.id, not mine.has_scout)
+        except bdb.SlotError as exc:
+            return await _say(interaction, f"❌ {exc}")
         await self.refresh_panel(run.id)
-        await _say(interaction, f"✅ Saliste del slot **{_esc(slot_label(run, key))}**.")
+        await _say(interaction, "✅ Ahora figurás **con scout** 🔭." if not mine.has_scout else "✅ Ahora figurás **sin scout**.")
 
     def _can_drive(self, member, run: bdb.Run) -> bool:
         return member.id == run.created_by or self.is_caller(member)
@@ -853,7 +927,8 @@ class BoundersCog(commands.Cog):
         await self.refresh_panel(run.id)
         done = await self.run(bdb.get_run, run.id)
         span = bdb.fmt_hours((bdb.parse(done.ended_at) - bdb.parse(done.started_at)).total_seconds())
-        await self.thread_say(run, f"🏁 **World Boss finalizado** ({span}). El tiempo ya cuenta en las stats de Smogg.")
+        await self.delete_thread(run)
+        await _say(interaction, f"🏁 **World Boss finalizado** ({span}). El tiempo ya cuenta en las stats de Smogg.")
 
     async def on_cancel(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)
@@ -864,7 +939,8 @@ class BoundersCog(commands.Cog):
         await self.run(bdb.cancel_run, run.id)
         await interaction.response.defer()
         await self.refresh_panel(run.id)
-        await self.thread_say(run, "✖️ World Boss cancelado: no suma stats.")
+        await self.delete_thread(run)
+        await _say(interaction, "✖️ World Boss cancelado: no suma stats.")
 
     @app_commands.command(name="wb-anotar", description="(Wb Caller) Anotar a alguien en el World Boss activo (pisa el slot si está ocupado)")
     @app_commands.describe(usuario="A quién anotar")
@@ -894,17 +970,223 @@ class BoundersCog(commands.Cog):
         await self._dm(usuario.id, f"ℹ️ Te sacaron del World Boss (slot {slot_label(run, key)}).")
         await _say(interaction, f"✅ Saqué a {usuario.mention} de **{_esc(slot_label(run, key))}**.")
 
+    # ---------- anotarse en el hilo (igual que /cta: número, `-`, `@persona N`) ----------
+    @staticmethod
+    async def _reply(message: discord.Message, text: str, seconds: int = 15):
+        """Respuesta breve en el hilo que se borra sola."""
+        try:
+            await message.reply(text[:1990], mention_author=False, delete_after=seconds, allowed_mentions=NO_MENTIONS)
+        except discord.HTTPException:
+            pass
+
+    @staticmethod
+    async def _ok(message: discord.Message, text: str):
+        try:
+            await message.add_reaction("✅")
+        except discord.HTTPException:
+            await BoundersCog._reply(message, text, 8)
+
+    async def delete_thread(self, run: bdb.Run):
+        """Al terminar o cancelar el /wb se borra su hilo."""
+        th = await self._get_channel(run.thread_id) if run.thread_id else None
+        if th is not None:
+            try:
+                await th.delete()
+            except Exception:
+                traceback.print_exc()
+
+    async def ask_scout_after(self, run: bdb.Run, user_id: int):
+        """Pregunta en el hilo si tiene scout a alguien que ya quedó anotado (el que tira el /wb, o anotado por el caller)."""
+        th = await self._get_channel(run.thread_id) if run.thread_id else None
+        if th is None:
+            return
+
+        async def picked(i: discord.Interaction, value: bool):
+            try:
+                key = await self.run(bdb.set_has_scout, run.id, user_id, value)
+            except bdb.SlotError as exc:
+                key, text = True, f"❌ {exc}"
+            else:
+                text = ("✅ Anotado **con scout** 🔭." if value else "✅ Anotado **sin scout**.") if key else "ℹ️ Ya no estás anotado."
+            await i.response.edit_message(content=text, view=None)
+            await self.refresh_panel(run.id)
+            try:
+                await i.message.delete(delay=10)
+            except Exception:
+                pass
+
+        try:
+            await th.send(f"<@{user_id}>, ¿tenés **scout**? (lo podés cambiar después con el botón 🔭 del panel)",
+                          view=ThreadAskView(user_id, picked), delete_after=300,
+                          allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=user_id)]))
+        except Exception:
+            traceback.print_exc()
+
+    async def on_thread_message(self, message: discord.Message):
+        run = await self.run(bdb.active_run, self.guild_id)
+        if run is None or not run.thread_id or message.channel.id != run.thread_id:
+            return
+        mentions = [m for m in message.mentions if not getattr(m, "bot", False) and m.id != message.author.id]
+        cmd = parse_thread_cmd(re.sub(r"<@!?\d+>", "", message.content or "") if mentions else message.content)
+        if cmd is None:
+            return
+        action, key = cmd
+        caller = self.is_caller(message.author)
+        if mentions and not caller:
+            return await self._reply(message, "❌ Solo un Wb Caller puede anotar o sacar a otras personas.")
+        if key and key.startswith("p:") and not any(f"p:{p.get('no')}" == key for p in run.positions):
+            return await self._reply(message, f"❌ La posición {key[2:]} no existe. Elegí un número del 1 al {len(run.positions)}.")
+        if action == "leave":
+            return await self.thread_leave(message, run, mentions, key, caller)
+        if mentions:
+            if len(mentions) > 1:
+                return await self._reply(message, "❌ Anotá de a una persona por mensaje: `@persona 5`.")
+            return await self.thread_join(message, run, mentions[0], key)
+        await self.thread_join(message, run, message.author, key)
+
+    async def thread_leave(self, message: discord.Message, run: bdb.Run, mentions, key: Optional[str], caller: bool):
+        author = message.author
+        if run.status == "running" and not (caller and (mentions or key)):
+            return await self._reply(message, "ℹ️ El World Boss ya arrancó: para dejar tu lugar escribí `!cambio`.")
+        if mentions or key:                                        # «@persona -» (caller) o «-5»
+            if mentions:
+                targets = [m.id for m in mentions]
+            else:
+                occ = next((x for x in await self.run(bdb.active_signups, run.id) if x.slot_key == key), None)
+                if occ is None:
+                    return await self._reply(message, f"ℹ️ La posición {key[2:]} ya está libre.")
+                if occ.user_id != author.id and not caller:
+                    return await self._reply(message, f"❌ La posición {key[2:]} no es tuya, la tiene <@{occ.user_id}>.")
+                targets = [occ.user_id]
+            done = []
+            for uid in targets:
+                k = await self.run(bdb.remove_user, run.id, uid)
+                if k is None:
+                    await self._reply(message, f"ℹ️ <@{uid}> no estaba anotado.")
+                    continue
+                done.append((uid, k))
+                if uid != author.id:
+                    await self._dm(uid, f"ℹ️ Un Wb Caller te sacó del World Boss (slot {slot_label(run, k)}).")
+            if done:
+                await self.refresh_panel(run.id)
+                await self._ok(message, " ".join(f"Saqué a <@{u}> de **{_esc(slot_label(run, k))}**." for u, k in done))
+            return
+        k = await self.run(bdb.leave, run.id, author.id)
+        if k is None:
+            return await self._reply(message, "ℹ️ No estás anotado en este World Boss.")
+        await self.refresh_panel(run.id)
+        await self._ok(message, f"Saliste de **{_esc(slot_label(run, k))}**.")
+
+    async def thread_join(self, message: discord.Message, run: bdb.Run, target, key: str):
+        """Anota a `target` (quien escribe, o a quien etiqueta el caller) en el slot. Explica en el hilo por qué no se puede."""
+        actor = message.author
+        by_caller = target.id != actor.id
+        troles = role_ids(target)
+        signups = await self.run(bdb.active_signups, run.id)
+        mine = next((x for x in signups if x.user_id == target.id), None)
+        if not by_caller:
+            block = signup_block(troles)
+            if block:
+                return await self._reply(message, block, 20)
+        if run.status == "running":
+            vac = await self.run(bdb.vacancies, run.id)
+            if mine is not None:
+                return await self._reply(message, "ℹ️ Ya estás anotado y la party ya arrancó: para dejar tu lugar usá `!cambio`.")
+            if not any(v == key or v.startswith(key + ":") for v in vac):
+                return await self._reply(message, "🔒 La party ya arrancó: la inscripción está cerrada. Solo se puede entrar en un slot "
+                                                  "liberado con `!cambio`.", 20)
+        elif not by_caller and smogg_only_now(run, signups) and ROLE_SMOGG not in troles:
+            return await self._reply(message, f"⏳ Los primeros {SMOGG_PRIORITY_MINUTES} minutos la party es solo para gente de Smogg "
+                                              f"(o hasta que se anoten {SMOGG_PRIORITY_COUNT}). Probá en un rato.", 20)
+        if mine is not None and mine.slot_key == key:
+            return await self._reply(message, f"ℹ️ Ya estás anotado en **{_esc(slot_label(run, key))}**.")
+        if key == "scout":
+            return await self.thread_continue(message, run.id, actor, target, key, True)
+        if mine is not None:                                       # ya anotado: se usa lo que dijo del scout
+            return await self.thread_continue(message, run.id, actor, target, key, mine.has_scout)
+        if by_caller:                                              # el caller lo anota y después se le pregunta a él
+            await self.thread_continue(message, run.id, actor, target, key, False)
+            if any(x.user_id == target.id for x in await self.run(bdb.active_signups, run.id)):
+                await self.ask_scout_after(run, target.id)
+            return
+
+        async def picked(i: discord.Interaction, value: bool):
+            await self.thread_continue(i, run.id, actor, target, key, value)
+
+        try:
+            await message.reply(f"{target.mention}, antes de anotarte: ¿tenés **scout**?", view=ThreadAskView(target.id, picked),
+                                mention_author=False, delete_after=300, allowed_mentions=NO_MENTIONS)
+        except discord.HTTPException:
+            traceback.print_exc()
+
+    async def thread_continue(self, src, run_id: int, actor, target, key: str, has_scout: bool):
+        """Sigue el anotado: pisar (si se puede), elegir opción y guardar. `src` es el mensaje del hilo o la interacción de la pregunta."""
+        async def show(text: str, view=None):
+            if isinstance(src, discord.Message):
+                if view is not None:
+                    try:
+                        await src.reply(text, view=view, mention_author=False, delete_after=300, allowed_mentions=NO_MENTIONS)
+                    except discord.HTTPException:
+                        traceback.print_exc()
+                elif text.startswith("✅"):
+                    await self._ok(src, text)
+                else:
+                    await self._reply(src, text, 20)
+                return
+            await src.response.edit_message(content=text, view=view)
+            if view is None:
+                try:
+                    await src.message.delete(delay=15)
+                except Exception:
+                    pass
+
+        run = await self.run(bdb.get_run, run_id)
+        if run is None or run.status not in bdb.ACTIVE:
+            return await show("❌ Este World Boss ya terminó.")
+        by_caller = target.id != actor.id
+        replace = None
+        if key.startswith("p:"):
+            signups = await self.run(bdb.active_signups, run_id)
+            occ = next((x for x in signups if x.slot_key == key), None)
+            if occ is not None and occ.user_id != target.id:
+                if not by_caller:
+                    scouts_taken = sum(1 for x in signups if x.slot_key.startswith("scout:"))
+                    occ_roles = role_ids(await self._member(self.guild, occ.user_id))
+                    if not can_bump(role_ids(actor), has_scout, occ_roles, scouts_taken, occ.has_scout):
+                        why = bump_block(has_scout, occ_roles, scouts_taken, occ.has_scout)
+                        return await show(f"❌ **{_esc(slot_label(run, key))}** la tiene <@{occ.user_id}>, que {why}. Elegí otra posición.")
+                replace = occ.user_id
+        choices = await self.option_choices(run_id, key, target.id)
+        if isinstance(choices, str):
+            return await show(choices)
+
+        async def commit(i, option):
+            text = await self.commit_signup(run_id, actor, target.id, key, option, has_scout, replace)
+            if isinstance(i, discord.Message):
+                await (self._ok(i, text) if text.startswith("✅") else self._reply(i, text, 20))
+            else:
+                await i.response.edit_message(content=text, view=None)
+                try:
+                    await i.message.delete(delay=15)
+                except Exception:
+                    pass
+
+        if choices:
+            return await show(f"<@{target.id}>, **{_esc(slot_label(run, key))}** tiene varias opciones: ¿cuál jugás? No quedás anotado hasta elegir.",
+                              ThreadAskView(target.id, commit, choices))
+        await commit(src, None)
+
     async def on_bnd_message(self, message: discord.Message):
         if message.author.bot:
             return
         parsed = parse_cambio(message.content)
         if parsed is None:
-            return
+            return await self.on_thread_message(message)
         run = await self.run(bdb.active_run, self.guild_id)
         if run is None or message.channel.id not in (run.channel_id, run.thread_id):
             return
         if run.status != "running":
-            return await message.reply("ℹ️ `!cambio` se usa con el World Boss en curso. Antes de empezar usá el botón **Salir**.",
+            return await message.reply("ℹ️ `!cambio` se usa con el World Boss en curso. Antes de empezar escribí `-` en el hilo para salir.",
                                        mention_author=False, allowed_mentions=NO_MENTIONS)
         _ok, number = parsed
         if number is not None:
@@ -929,7 +1211,7 @@ class BoundersCog(commands.Cog):
         if ch is not None:
             who = f" (se va <@{prev}>)" if prev else ""
             await ch.send(f"@everyone @here 🔁 **Se libera el slot {_esc(slot_label(run, key))}**{who}. "
-                          f"El primero que se anote con el botón **Anotarme** del panel lo reemplaza.", allowed_mentions=PING_ALL)
+                          f"El primero que escriba el número del slot en el hilo del panel lo reemplaza.", allowed_mentions=PING_ALL)
 
     # ============================================================
     # Registro
