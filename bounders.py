@@ -1036,8 +1036,8 @@ class BoundersCog(commands.Cog):
         run = await self._run_from(interaction)
         if run is None:
             return
-        if not self._can_drive(interaction.user, run):
-            return await _say(interaction, "❌ Solo quien tiró el /wb o un Wb Caller puede cancelar.")
+        if not (self.is_caller(interaction.user) or ROLE_OFFICER in role_ids(interaction.user)):
+            return await _say(interaction, "❌ Solo un Wb Caller u Officer puede cancelar el World Boss.")
         await self.run(bdb.cancel_run, run.id)
         await interaction.response.defer()
         await self.refresh_panel(run.id)
