@@ -49,6 +49,7 @@ AMERICAS = "https://gameinfo.albiononline.com"
 NAME_RE = re.compile(r"[\w .'\-]{2,30}", re.UNICODE)
 
 NO_MENTIONS = discord.AllowedMentions.none()
+SHOT_WAIT_MIN = 30                  # minutos que espera la screenshot del loot al finalizar el /wb
 PING_ALL = discord.AllowedMentions(everyone=True, users=True, roles=False)
 GOLD = discord.Color.gold()
 
@@ -433,6 +434,7 @@ class BoundersCog(commands.Cog):
         self.rosters: Dict[str, Dict[str, Tuple[str, str]]] = {}     # guild (casefold) → {nick casefold: (char_id, nick)}
         self.rosters_fresh: Set[str] = set()
         self._followups: Dict[int, Tuple[discord.Interaction, float]] = {}
+        self._shot_wait: Dict[int, dict] = {}                         # canal del /wb → screenshot de loot pendiente (en memoria)
         self._pending_dirty = False
         self._worker_busy = False
         self.fetch_json = None                                        # los tests lo reemplazan
@@ -620,6 +622,14 @@ class BoundersCog(commands.Cog):
             return await _say(interaction, "❌ Solo Wb Caller o administradores.")
         await self.run(bdb.set_setting, "wb_channel", str(canal.id))
         await _say(interaction, f"✅ El /wb se publica en {canal.mention}.")
+
+    @app_commands.command(name="wb-canal-loot", description="(Admin) Canal donde el bot manda la party y la screenshot del loot al cerrar el /wb")
+    @app_commands.describe(canal="Canal del loot (el mismo donde llega el CSV del recolector)")
+    async def wb_canal_loot(self, interaction: discord.Interaction, canal: discord.TextChannel):
+        if not self.is_admin(interaction.user):
+            return await _say(interaction, "❌ Solo administradores.")
+        await self.run(bdb.set_setting, "wb_loot_channel", str(canal.id))
+        await _say(interaction, f"✅ La party y la screenshot del loot del /wb se envían a {canal.mention}.")
 
     async def _comp_autocomplete(self, interaction: discord.Interaction, current: str):
         comps = await self.run(bdb.main_compositions, self.main_guild_id)
@@ -929,6 +939,88 @@ class BoundersCog(commands.Cog):
         span = bdb.fmt_hours((bdb.parse(done.ended_at) - bdb.parse(done.started_at)).total_seconds())
         await self.delete_thread(run)
         await _say(interaction, f"🏁 **World Boss finalizado** ({span}). El tiempo ya cuenta en las stats de Smogg.")
+        await self.send_loot_party(done)
+        await self.ask_loot_screenshot(done, interaction.user.id)
+
+    async def _loot_channel(self):
+        return await self._get_channel(await self.run(bdb.get_setting, "wb_loot_channel"))
+
+    def party_embed(self, run: bdb.Run, signups: List[bdb.Signup]) -> discord.Embed:
+        """Panel de la party para el canal del loot (quién estuvo en cada posición al finalizar)."""
+        by_slot = {s.slot_key: s for s in signups}
+        lines = []
+        for p in run.positions:
+            key = f"p:{p['no']}"
+            s = by_slot.get(key)
+            extra = f" ({_esc(s.chosen_option if s.chosen_option != 'basilisk' else 'Basilisk')})" if s and s.chosen_option else ""
+            lines.append(f"`{slot_label(run, key)}` — " + (f"<@{s.user_id}>{extra}{' 🔭' if s.has_scout else ''}" if s else "—"))
+        scouts = [s for s in signups if s.slot_key.startswith("scout:")]
+        bgs = [s for s in signups if s.slot_key.startswith("bg:")]
+        lines.append("")
+        lines.append(f"**🔭 Scout ({len(scouts)}):** " + (" ".join(f"<@{s.user_id}>" for s in scouts) or "—"))
+        lines.append(f"**🛡️ BodyGuard ({len(bgs)}):** " + (" ".join(f"<@{s.user_id}>" for s in bgs) or "—"))
+        head = [f"Compo: **{_esc(run.comp_name)}** · {len(signups)} jugadores"]
+        if run.started_at and run.ended_at:
+            head.append(f"⏱️ {bdb.fmt_hours((bdb.parse(run.ended_at) - bdb.parse(run.started_at)).total_seconds())}"
+                        f" · terminó <t:{int(bdb.parse(run.ended_at).timestamp())}:t>")
+        e = discord.Embed(title=f"🐉 Party del World Boss #{run.id}", description="\n".join(head + [""] + lines)[:4000], color=GOLD)
+        e.set_footer(text=f"WB #{run.id}")
+        return e
+
+    async def send_loot_party(self, run: bdb.Run):
+        ch = await self._loot_channel()
+        if ch is None:
+            return
+        try:
+            signups = await self.run(bdb.final_signups, run.id)
+            await ch.send(embed=self.party_embed(run, signups), allowed_mentions=NO_MENTIONS)
+        except Exception:
+            traceback.print_exc()
+
+    async def ask_loot_screenshot(self, run: bdb.Run, requester_id: int):
+        """Pide en el canal del /wb la screenshot de la tab con el loot depositado; se reenvía al canal del loot."""
+        loot = await self._loot_channel()
+        ch = await self._get_channel(run.channel_id)
+        if loot is None or ch is None:
+            return
+        try:
+            await ch.send(f"<@{requester_id}> 📸 Subí acá una **screenshot de la tab con el loot depositado** "
+                          f"(la reenvío a {loot.mention}). Tenés {SHOT_WAIT_MIN} minutos.",
+                          allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=requester_id)]))
+        except Exception:
+            traceback.print_exc()
+            return
+        self._shot_wait[ch.id] = {"run_id": run.id, "users": {requester_id, run.created_by}, "loot": loot.id,
+                                  "until": time.time() + SHOT_WAIT_MIN * 60}
+
+    async def on_loot_shot(self, message: discord.Message) -> bool:
+        """True si el mensaje era la screenshot esperada (y se reenvió)."""
+        wait = self._shot_wait.get(message.channel.id)
+        if wait is None:
+            return False
+        if time.time() > wait["until"]:
+            self._shot_wait.pop(message.channel.id, None)
+            return False
+        imgs = [a for a in message.attachments if (a.content_type or "").startswith("image/")
+                or a.filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))]
+        if not imgs or not (message.author.id in wait["users"] or self.is_caller(message.author)):
+            return False
+        loot = await self._get_channel(wait["loot"])
+        if loot is None:
+            return False
+        try:
+            files = [await a.to_file() for a in imgs[:10]]
+            await loot.send(f"📸 Loot depositado del World Boss #{wait['run_id']} (de {message.author.mention})", files=files,
+                            allowed_mentions=NO_MENTIONS)
+        except Exception:
+            traceback.print_exc()
+            return False
+        self._shot_wait.pop(message.channel.id, None)
+        try:
+            await message.add_reaction("✅")
+        except discord.HTTPException:
+            pass
+        return True
 
     async def on_cancel(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)
@@ -1178,6 +1270,8 @@ class BoundersCog(commands.Cog):
 
     async def on_bnd_message(self, message: discord.Message):
         if message.author.bot:
+            return
+        if message.attachments and message.channel.id in self._shot_wait and await self.on_loot_shot(message):
             return
         parsed = parse_cambio(message.content)
         if parsed is None:
