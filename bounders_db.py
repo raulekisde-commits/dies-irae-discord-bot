@@ -59,6 +59,13 @@ CREATE TABLE IF NOT EXISTS bnd_requests (               -- cola del botón Regis
 );
 CREATE INDEX IF NOT EXISTS ix_bnd_requests_status ON bnd_requests(status, next_try_at);
 CREATE INDEX IF NOT EXISTS ix_bnd_requests_user ON bnd_requests(discord_id, created_at);
+CREATE TABLE IF NOT EXISTS bnd_approvers (              -- /permisos-approve: quién puede dar Approved a los de su guild
+    discord_id INTEGER NOT NULL,
+    guild_name TEXT NOT NULL COLLATE NOCASE,
+    added_by   INTEGER,
+    added_at   TEXT NOT NULL,
+    PRIMARY KEY (discord_id, guild_name)
+);
 CREATE TABLE IF NOT EXISTS bnd_guests (
     discord_id INTEGER PRIMARY KEY,
     kind       TEXT NOT NULL,                             -- normal | premium
@@ -441,6 +448,27 @@ def mark_pinged(db_path: str, ids: List[int]) -> None:
     conn = connect(db_path)
     try:
         conn.execute(f"UPDATE bnd_requests SET pinged=1 WHERE id IN ({','.join('?' * len(ids))})", ids)
+    finally:
+        conn.close()
+
+
+# ============================================================
+# Permiso de approve por guild
+# ============================================================
+def add_approver(db_path: str, discord_id: int, guild_name: str, actor_id: int) -> bool:
+    """False si ya lo tenía."""
+    conn = connect(db_path)
+    try:
+        return conn.execute("INSERT OR IGNORE INTO bnd_approvers(discord_id, guild_name, added_by, added_at) VALUES (?,?,?,?)",
+                            (discord_id, guild_name.strip(), actor_id, iso(now_dt()))).rowcount > 0
+    finally:
+        conn.close()
+
+
+def approver_guilds(db_path: str, discord_id: int) -> List[str]:
+    conn = connect(db_path)
+    try:
+        return [r["guild_name"] for r in conn.execute("SELECT guild_name FROM bnd_approvers WHERE discord_id=? ORDER BY guild_name", (discord_id,))]
     finally:
         conn.close()
 

@@ -295,3 +295,17 @@ class TarjetaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApproveTests(Base):
+    def test_exclusive_drop(self):
+        self.assertEqual(bnd.exclusive_drop({5, bnd.ROLE_MIEMBRO}), {bnd.ROLE_MONASTERY})
+        self.assertEqual(bnd.exclusive_drop({5, bnd.ROLE_MONASTERY}), {bnd.ROLE_MIEMBRO})
+        self.assertEqual(bnd.exclusive_drop({5, 6}), set())
+
+    def test_approvers(self):
+        self.assertTrue(bdb.add_approver(self.db, 1, "Smogg", 9))
+        self.assertFalse(bdb.add_approver(self.db, 1, "smogg", 9))                     # mismo, sin importar mayúsculas
+        bdb.add_approver(self.db, 1, "Otra", 9)
+        self.assertEqual(bdb.approver_guilds(self.db, 1), ["Otra", "Smogg"])
+        self.assertEqual(bdb.approver_guilds(self.db, 2), [])
