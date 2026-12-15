@@ -5774,7 +5774,7 @@ COMBATLOG_CHANNEL_ID = int(os.getenv("COMBATLOG_CHANNEL_ID", "156297558975604336
 bs.register("combatlog", "Paneles de combatlog", COMBATLOG_CHANNEL_ID, "Acá se publica el panel para enviar el combatlog de una CTA")
 COMBATLOG_PRIVATE_CHANNEL_ID = int(os.getenv("COMBATLOG_PRIVATE_CHANNEL_ID", "1571247913215070379"))
 bs.register("combatlog_privado", "Combatlog privado", COMBATLOG_PRIVATE_CHANNEL_ID,
-            "Copia del panel de combatlog: en su hilo llegan los archivos que se suben con el botón (solo lo ve la administración)")
+            "Acá llegan los archivos de combatlog que se suben con el botón, con los datos de la CTA (solo lo ve la administración)")
 COMBATLOG_LINK_RE = re.compile(r"https?://\S+")
 
 
@@ -5811,41 +5811,6 @@ async def cta_combatlog_channel(guild, key: str):
     return ch
 
 
-async def cta_combatlog_private_thread(run: dict):
-    """Hilo privado de la CTA (en el canal de solo administración). Lo crea con su panel si todavía no existe."""
-    run_id = int(run["id"])
-    guild = bot.get_guild(int(run["guild_id"]))
-    if guild is None:
-        return None
-    if run.get("combatlog_priv_thread_id"):
-        th = guild.get_thread(int(run["combatlog_priv_thread_id"])) or guild.get_channel(int(run["combatlog_priv_thread_id"]))
-        if th is None:
-            try:
-                th = await bot.fetch_channel(int(run["combatlog_priv_thread_id"]))
-            except Exception:
-                th = None
-        if th is not None:
-            if getattr(th, "archived", False):
-                try:
-                    await th.edit(archived=False)
-                except Exception:
-                    pass
-            return th
-    ch = await cta_combatlog_channel(guild, "combatlog_privado")
-    if ch is None:
-        print(f"CTA #{run_id}: no encuentro el canal privado de combatlog ({bs.get('combatlog_privado')}).")
-        return None
-    try:
-        msg = await ch.send(embed=cta_combatlog_embed(run, private=True), allowed_mentions=CTA_NO_PINGS)
-        th = await msg.create_thread(name=f"Combatlog {cta_run_title(run)}"[:100], auto_archive_duration=10080)
-    except Exception as exc:
-        print(f"CTA #{run_id}: no pude crear el panel privado de combatlog: {exc!r}")
-        return None
-    db_execute("UPDATE cta_runs SET combatlog_priv_message_id=?, combatlog_priv_thread_id=? WHERE id=?", (msg.id, th.id, run_id))
-    run["combatlog_priv_message_id"], run["combatlog_priv_thread_id"] = msg.id, th.id
-    return th
-
-
 async def cta_create_combatlog_panel(run: dict) -> Optional[str]:
     """Panel público (con el botón para subir el archivo) + hilo, y la copia del panel en el canal privado, donde llegan los archivos.
     Devuelve el link del hilo público (None si no se pudo)."""
@@ -5868,7 +5833,6 @@ async def cta_create_combatlog_panel(run: dict) -> Optional[str]:
         return None
     db_execute("UPDATE cta_runs SET combatlog_channel_id=?, combatlog_message_id=?, combatlog_thread_id=? WHERE id=?",
                (ch.id, msg.id, thread.id, run_id))
-    await cta_combatlog_private_thread(dict(cta_run_get(run_id) or run))
     return f"https://discord.com/channels/{run['guild_id']}/{thread.id}"
 
 
@@ -5900,68 +5864,24 @@ class CombatlogPanelView(discord.ui.View):
             return await interaction.response.send_message("❌ Esta versión del bot no permite subir archivos con formulario.", ephemeral=True)
         await interaction.response.send_modal(CombatlogUploadModal(int(rows[0]["id"])))
 
-    @discord.ui.button(label="Subir chestlog", style=discord.ButtonStyle.secondary, custom_id="combatlog:chestlog", emoji="📦")
-    async def chestlog(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not can_upload_logs(interaction.user):
-            return await interaction.response.send_message("🔒 No tenés permiso para subir logs.", ephemeral=True)
-        rows = db_fetchall("SELECT id FROM cta_runs WHERE combatlog_message_id=?", (interaction.message.id,)) if interaction.message else []
-        if not rows:
-            return await interaction.response.send_message("No encontré la CTA de este panel.", ephemeral=True)
-        if not (hasattr(discord.ui, "FileUpload") and hasattr(discord.ui, "Label")):
-            return await interaction.response.send_message("❌ Esta versión del bot no permite subir archivos con formulario.", ephemeral=True)
-        await interaction.response.send_modal(ChestlogUploadModal(int(rows[0]["id"])))
 
-    @discord.ui.button(label="Auditar", style=discord.ButtonStyle.success, custom_id="combatlog:audit", emoji="🔎")
-    async def audit(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not is_staff_or_council(interaction.user):
-            return await interaction.response.send_message("🔒 Solo el Staff o el Council pueden auditar.", ephemeral=True)
-        rows = db_fetchall("SELECT id FROM cta_runs WHERE combatlog_message_id=?", (interaction.message.id,)) if interaction.message else []
-        if not rows:
-            return await interaction.response.send_message("No encontré la CTA de este panel.", ephemeral=True)
-        cog = bot.get_cog("ChestAuditCog")
-        if cog is None:
-            return await interaction.response.send_message("❌ El módulo de auditoría del chest no está cargado.", ephemeral=True)
-        await cog.audit_from_panel(interaction, int(rows[0]["id"]))
-
-
-class ChestlogUploadModal(discord.ui.Modal):
-    """Formulario del log del chest (Staff/Council): lo reenvía al mismo hilo privado que los combatlogs."""
-    def __init__(self, cta_id: int):
-        super().__init__(title="Subir chestlog", timeout=600)
-        self.cta_id = cta_id
-        self.upload = discord.ui.FileUpload(min_values=1, max_values=5, required=True)
-        self.add_item(discord.ui.Label(text="Log del chest", description="Solo lo ve la administración", component=self.upload))
-
-    async def on_submit(self, interaction: discord.Interaction):
-        await cta_chestlog_upload(interaction, self.cta_id, list(getattr(self.upload, "values", None) or []))
-
-
-async def cta_chestlog_upload(interaction: discord.Interaction, cta_id: int, files) -> None:
-    """Reenvía el chestlog al hilo privado de la CTA. Sin tarea, sin tirada y sin aviso en el hilo público."""
-    if not can_upload_logs(interaction.user):
-        return await interaction.response.send_message("🔒 No tenés permiso para subir logs.", ephemeral=True)
-    if not files:
-        return await interaction.response.send_message("❌ No llegó ningún archivo.", ephemeral=True)
-    run = cta_run_get(cta_id)
-    if not run:
-        return await interaction.response.send_message("No encontré esta CTA.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    th = await cta_combatlog_private_thread(dict(run))
-    if th is None:
-        return await interaction.followup.send("❌ No pude guardar el archivo (no encuentro el canal privado).", ephemeral=True)
+def cta_combatlog_info_text(run: dict, user) -> str:
+    """Datos de la CTA que acompañan al archivo en el canal de combatlogs."""
+    lines = [f"📎 Combatlog de **{discord.utils.escape_markdown(cta_run_title(run))}** · CTA #{run['id']}"]
     try:
-        out = [await a.to_file() for a in files]
-        user = interaction.user
-        await th.send(f"📦 Chestlog · {user.mention} (**{discord.utils.escape_markdown(user.display_name)}**) · CTA #{cta_id} · "
-                      f"<t:{int(time.time())}:f>", files=out, allowed_mentions=CTA_NO_PINGS)
-    except Exception as exc:
-        print(f"CTA #{cta_id}: no pude reenviar el chestlog: {exc!r}")
-        return await interaction.followup.send("❌ No pude guardar el archivo. Probá de nuevo.", ephemeral=True)
-    await interaction.followup.send(f"✅ Chestlog guardado en {th.mention}.", ephemeral=True)
+        lines.append(f"📅 Fecha: <t:{int(_cta_parse_dt(run['created_at']).timestamp())}:f>")
+    except Exception:
+        pass
+    if run.get("created_by"):
+        lines.append(f"📣 Caller: <@{int(run['created_by'])}>")
+    if run.get("kind") != "combatlog" and (run.get("thread_id") or run.get("channel_id")):
+        lines.append(f"🔗 https://discord.com/channels/{run['guild_id']}/{run.get('thread_id') or run['channel_id']}")
+    lines.append(f"👤 Subido por {user.mention} (**{discord.utils.escape_markdown(user.display_name)}**) · <t:{int(time.time())}:f>")
+    return "\n".join(lines)
 
 
 async def cta_combatlog_upload(interaction: discord.Interaction, cta_id: int, files) -> None:
-    """Envío del formulario: reenvía los archivos al hilo privado, avisa en el hilo público, cierra la tarea y da la tirada."""
+    """Envío del formulario: reenvía los archivos al canal de combatlogs con los datos de la CTA, avisa en el hilo público, cierra la tarea y da la tirada."""
     if not can_upload_logs(interaction.user):
         return await interaction.response.send_message("🔒 No tenés permiso para subir logs.", ephemeral=True)
     if not files:
@@ -5971,9 +5891,9 @@ async def cta_combatlog_upload(interaction: discord.Interaction, cta_id: int, fi
         return await interaction.response.send_message("No encontré esta CTA.", ephemeral=True)
     run = dict(run)
     await interaction.response.defer(ephemeral=True, thinking=True)
-    th = await cta_combatlog_private_thread(run)
-    if th is None:
-        return await interaction.followup.send("❌ No pude guardar el archivo (no encuentro el canal privado). Avisale a un admin.", ephemeral=True)
+    ch = await cta_combatlog_channel(interaction.guild, "combatlog_privado")
+    if ch is None:
+        return await interaction.followup.send("❌ No pude guardar el archivo (no encuentro el canal de combatlogs). Avisale a un admin.", ephemeral=True)
     try:
         out = [await a.to_file() for a in files]
     except Exception as exc:
@@ -5981,8 +5901,7 @@ async def cta_combatlog_upload(interaction: discord.Interaction, cta_id: int, fi
         return await interaction.followup.send("❌ No pude descargar el archivo. Probá de nuevo.", ephemeral=True)
     user = interaction.user
     try:
-        await th.send(f"📎 {user.mention} (**{discord.utils.escape_markdown(user.display_name)}**) · CTA #{cta_id} · <t:{int(time.time())}:f>",
-                      files=out, allowed_mentions=CTA_NO_PINGS)
+        await ch.send(cta_combatlog_info_text(run, user), files=out, allowed_mentions=CTA_NO_PINGS)
     except Exception as exc:
         print(f"CTA #{cta_id}: no pude reenviar el combatlog: {exc!r}")
         return await interaction.followup.send("❌ No pude guardar el archivo. Probá de nuevo.", ephemeral=True)

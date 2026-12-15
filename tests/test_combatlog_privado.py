@@ -24,7 +24,8 @@ class CombatlogPrivadoTests(unittest.TestCase):
     def test_archivos_al_hilo_privado_y_tarea(self):
         i = self.src.index("async def cta_combatlog_upload(")
         body = self.src[i:self.src.index("\n\n\n", i)]
-        self.assertIn("await cta_combatlog_private_thread(run)", body)
+        self.assertIn('await cta_combatlog_channel(interaction.guild, "combatlog_privado")', body)
+        self.assertIn("cta_combatlog_info_text(run, user)", body)
         self.assertIn("files=out", body)
         self.assertIn('complete_by_source(f"cta:{cta_id}:combatlog"', body)
         self.assertIn("cta_combatlog_reward_user(", body)
@@ -35,34 +36,14 @@ class CombatlogPrivadoTests(unittest.TestCase):
         import permisos
         self.assertEqual(permisos.LOG_UPLOADER_ROLE_ID, 1462619849221079235)
         self.assertIn("can_upload_logs = permisos.can_upload_logs", self.src)
-        for fn in ("async def upload(", "async def chestlog(", "async def cta_combatlog_upload(", "async def cta_chestlog_upload("):
+        for fn in ("async def upload(", "async def cta_combatlog_upload("):
             i = self.src.index(fn)
             self.assertIn("if not can_upload_logs(interaction.user):", self.src[i:i + 400])
 
-    def test_boton_chestlog_solo_staff_council_al_hilo_privado(self):
-        self.assertIn('custom_id="combatlog:chestlog"', self.src)
-        i = self.src.index("async def chestlog(")
-        btn = self.src[i:self.src.index("\n\n\n", i)]
-        self.assertIn("can_upload_logs(interaction.user)", btn)
-        self.assertIn("ChestlogUploadModal(", btn)
-        i = self.src.index("async def cta_chestlog_upload(")
-        body = self.src[i:self.src.index("\n\n\n", i)]
-        self.assertIn("can_upload_logs(interaction.user)", body)
-        self.assertIn("await cta_combatlog_private_thread(", body)
-        self.assertIn("files=out", body)
-        self.assertNotIn("complete_by_source", body)              # no cierra la tarea del combatlog
-        self.assertNotIn("reward", body)                          # ni da tirada
-
-    def test_boton_auditar_solo_staff_council(self):
-        self.assertIn('custom_id="combatlog:audit"', self.src)
-        i = self.src.index("    async def audit(self, interaction")
-        btn = self.src[i:self.src.index("\n\n\n", i)]
-        self.assertIn("is_staff_or_council(interaction.user)", btn)
-        self.assertIn('get_cog("ChestAuditCog")', btn)
-        self.assertIn("audit_from_panel(", btn)
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_panel_sin_chestlog_ni_auditoria(self):
+        self.assertNotIn('custom_id="combatlog:chestlog"', self.src)
+        self.assertNotIn('custom_id="combatlog:audit"', self.src)
+        self.assertNotIn("audit_from_panel(", self.src)
 
     def test_boton_solucionado_persistente(self):
         src = open(os.path.join(HERE, "..", "chestaudit.py"), encoding="utf-8").read()
@@ -75,3 +56,7 @@ if __name__ == "__main__":
         self.assertIn("interaction.message.delete()", body)
         self.assertIn("WarnView(", body)
 
+
+
+if __name__ == "__main__":
+    unittest.main()
