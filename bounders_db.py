@@ -669,6 +669,16 @@ def active_signups(db_path: str, run_id: int) -> List[Signup]:
         conn.close()
 
 
+def final_signups(db_path: str, run_id: int) -> List[Signup]:
+    """La party tal como terminó el /wb: los anotados activos, o los que se cerraron con el fin (no los que se fueron antes)."""
+    conn = connect(db_path)
+    try:
+        return [_signup(r) for r in conn.execute(
+            "SELECT * FROM wb_signups WHERE run_id=? AND (left_at IS NULL OR left_reason='fin') ORDER BY id", (run_id,))]
+    finally:
+        conn.close()
+
+
 def vacancies(db_path: str, run_id: int) -> List[str]:
     conn = connect(db_path)
     try:

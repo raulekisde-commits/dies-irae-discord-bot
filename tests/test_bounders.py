@@ -285,6 +285,23 @@ class ProcesoApiTests(Base):
         self.assertEqual(bdb.seconds_until_next_attempt(self.db, 1), 0)
 
 
+class LootPartyTests(Base):
+    def test_party_embed_y_pantalla_pendiente(self):
+        rid = self.run_()
+        bdb.take_slot(self.db, rid, 11, "p:1", is_smogg=True, assigned_by=1)
+        bdb.take_slot(self.db, rid, 12, "p:2", is_smogg=False, assigned_by=1)
+        bdb.start_run(self.db, rid)
+        bdb.end_run(self.db, rid)
+        cog = bnd.BoundersCog(FakeBot(), self.db, G, 1, 2)
+        run = bdb.get_run(self.db, rid)
+        e = cog.party_embed(run, bdb.final_signups(self.db, rid))
+        self.assertIn("<@11>", e.description)
+        self.assertIn("<@12>", e.description)
+        self.assertIn("Compo", e.description)
+        bdb.set_setting(self.db, "wb_loot_channel", "555")
+        self.assertEqual(bdb.get_setting(self.db, "wb_loot_channel"), "555")
+
+
 class TarjetaTests(unittest.TestCase):
     def test_tarjeta_con_world_boss(self):
         import statscard
