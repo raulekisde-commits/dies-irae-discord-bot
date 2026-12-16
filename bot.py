@@ -2941,8 +2941,11 @@ async def stats_web_sync(force: bool = False) -> str:
         guild_of = _sc.member_guild
     except Exception:
         guild_of = lambda m: None
-    members = {m.id: {"name": m.display_name, "guild": guild_of(m), "role_ids": [r.id for r in m.roles]}
-               for m in guild.members if not m.bot}
+    members = {}
+    for m in guild.members:                           # solo gente de Smogg o de la guild hermana (Smogged), según sus roles
+        g = None if m.bot else guild_of(m)
+        if g:
+            members[m.id] = {"name": m.display_name, "guild": g, "role_ids": [r.id for r in m.roles]}
     payload = await asyncio.to_thread(statsweb.collect, DB_PATH, GUILD_ID, members)
     if not payload["players"]:
         return "No hay jugadores registrados en el servidor: no mando nada (la web no se vacía)."

@@ -2,7 +2,8 @@
 
 El bot sigue siendo la fuente (SQLite). Cada tanto arma una foto por cuenta de Discord (main + alters + nombres anteriores) y la manda
 en UN pedido a la función bot_stats_sync de Supabase (migración v26 de la web), con la misma clave del bot que las specs y las CTA
-(SMOGG_SPECS_KEY o /clave-specs). La web solo lee. No se mandan apuestas, economía, Wujupon, coaching, daño ni asistencias de kill.
+(SMOGG_SPECS_KEY o /clave-specs). La web solo lee. No se mandan apuestas, economía, Wujupon, coaching ni daño.
+También manda winrate (por jugador, por party 1–4 y por bomb) y las stats de cada bomb (migración v28).
 
 También guarda, al terminar cada CTA, el total looteado / dropeado por personaje que sale del log de loot del recolector
 (tabla st_loot). El log en sí no se guarda."""
@@ -140,24 +141,35 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
             alters.setdefault(int(a["user_id"]), []).append(a["alter_name"])
     mains = mdb.all_mains(db_path)
     bombs: Dict[int, List[str]] = {}
-    for b in bombs_db.list_bombs(db_path, guild_id):
+    bomb_list = bombs_db.list_bombs(db_path, guild_id)
+    bomb_ids: Dict[int, List[int]] = {}
+    for b in bomb_list:
         for m in bombs_db.members(db_path, int(b["id"])):
             bombs.setdefault(int(m["user_id"]), []).append(b["name"])
+            bomb_ids.setdefault(int(m["user_id"]), []).append(int(b["id"]))
     total = adb.build(db_path, guild_id, uids, None, now, now=now) if uids else {}
     ws, _we = gdb.week_bounds(0, now)
     week = adb.build(db_path, guild_id, uids, ws, now, now=now) if uids else {}
     season0 = rdb.season_start()
 
+    names_of: Dict[int, List[str]] = {}
+    for uid in uids:
+        names = [kb.norm(r.char_name) for r in regs[uid]]
+        for n in rdb.old_names(db_path, uid) + alters.get(uid, []):
+            if kb.norm(n) not in names:
+                names.append(kb.norm(n))
+        names_of[uid] = names
+
     players: List[dict] = []
     conn = connect(db_path)
     try:
+        fights = _fights(conn, names_of)
+        parties = _parties(conn, uids)
         for uid in uids:
             info = members[uid]
             chars = [r.char_name for r in regs[uid]]
-            names = [kb.norm(n) for n in chars]
-            for n in rdb.old_names(db_path, uid) + alters.get(uid, []):
-                if kb.norm(n) not in names:
-                    names.append(kb.norm(n))
+            names = names_of[uid]
+            wins, n_fights = _winrate(fights.get(uid, {}).values())
             s = kb.player_stats(db_path, names)
             f, fw = total.get(uid), week.get(uid)
             fama = (f.fama if f else {}) or {}
@@ -185,7 +197,9 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                 "fame_craft": fama.get("crafting"), "fame_gather": fama.get("gathering"),
                 "foco_total": int(foco_total or 0), "foco_n": int(foco_n or 0),
                 "loot_qty": loot["looted"], "drop_qty": loot["dropped"], "loot_ctas": loot["ctas"],
+                "fights": n_fights, "wins": wins,
                 "detail": {
+                    "parties": _party_detail(parties.get(uid, {}), fights.get(uid, {})),
                     "weapons": _weapons_of(conn, names),
                     "roles_played": [[n, c, round(100.0 * c / played_total)] for n, c in roles_played],
                     "orbs": {k: [orbs[k][r] for r in odb.RARITIES] for k in odb.KINDS},
@@ -204,9 +218,114 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                       "created_at": _iso(r["created_at"]), "hasta": _iso(r["hasta"])}
                      for r in conn.execute("SELECT id, user_id, texto, dias, created_at, hasta FROM ausencias WHERE guild_id=?", (guild_id,))
                      if int(r["user_id"]) in regs] if _has(conn, "ausencias") else []
+        bomb_stats = _bombs(conn, bomb_list, bomb_ids, fights, {uid: members[uid].get("name") or regs[uid][0].char_name for uid in uids})
     finally:
         conn.close()
-    return {"players": players, "warnings": warnings, "ausencias": ausencias}
+    return {"players": players, "warnings": warnings, "ausencias": ausencias, "bombs": bomb_stats}
+
+
+# ---------- winrate, parties y bombs ----------
+# Pelea ganada = la alianza de Smogg terminó la batalla con más kills que muertes (kb_battles.ally_kills / ally_deaths).
+MAX_PARTY = 4
+TOP_BOMB = 5
+
+
+def _fights(conn, names_of: Dict[int, List[str]]) -> Dict[int, Dict[str, dict]]:
+    """{discord_id: {battle_id: {cta_id, won, kills, deaths, assists, first5}}} de las batallas con resultado donde aparece."""
+    if not _has(conn, "kb_battles"):
+        return {}
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(kb_battles)")}
+    if "ally_kills" not in cols:
+        return {}
+    owner = {n: uid for uid, ns in names_of.items() for n in ns}
+    out: Dict[int, Dict[str, dict]] = {}
+    for r in conn.execute("SELECT p.battle_id, p.name_norm, p.kills, p.deaths, p.assists, p.first5, b.cta_id, b.ally_kills, b.ally_deaths "
+                          "FROM kb_players p JOIN kb_battles b ON b.battle_id = p.battle_id WHERE b.ally_kills IS NOT NULL"):
+        uid = owner.get(r["name_norm"])
+        if uid is None:
+            continue
+        f = out.setdefault(uid, {}).setdefault(r["battle_id"], {"cta_id": r["cta_id"], "won": int(r["ally_kills"]) > int(r["ally_deaths"]),
+                                                               "kills": 0, "deaths": 0, "assists": 0, "first5": 0})
+        f["kills"] += int(r["kills"] or 0)
+        f["deaths"] += int(r["deaths"] or 0)
+        f["assists"] += int(r["assists"] or 0)
+        f["first5"] += int(r["first5"] or 0)
+    return out
+
+
+def _winrate(fights: Iterable[dict]) -> tuple:
+    fs = list(fights)
+    return sum(1 for f in fs if f["won"]), len(fs)
+
+
+def _parties(conn, uids: List[int]) -> Dict[int, Dict[int, int]]:
+    """{discord_id: {cta_id: party}} de las posiciones de la compo (no Bomb ni CL)."""
+    if not uids or not _has(conn, "cta_positions"):
+        return {}
+    want, out = set(uids), {}
+    for r in conn.execute("SELECT cta_id, user_id, slot_key FROM cta_positions WHERE slot_key LIKE '%:%'"):
+        if int(r["user_id"]) not in want:
+            continue
+        try:
+            party = int(str(r["slot_key"]).split(":", 1)[0])
+        except ValueError:
+            continue
+        out.setdefault(int(r["user_id"]), {})[int(r["cta_id"])] = party
+    return out
+
+
+def _party_detail(by_cta: Dict[int, int], fights: Dict[str, dict]) -> List[list]:
+    """[[party, veces, %, ganadas, peleas]] de la party 1 a la 4. El % es sobre todas las veces que se anotó en la compo."""
+    total = len(by_cta)
+    out = []
+    for party in range(1, MAX_PARTY + 1):
+        ctas = {c for c, p in by_cta.items() if p == party}
+        if not ctas:
+            continue
+        w, n = _winrate(f for f in fights.values() if f["cta_id"] in ctas)
+        out.append([party, len(ctas), round(100.0 * len(ctas) / total), w, n])
+    return out
+
+
+def _bombs(conn, bomb_list: List[dict], bomb_ids: Dict[int, List[int]], fights: Dict[int, Dict[str, dict]],
+           label: Dict[int, str]) -> List[dict]:
+    """Stats de cada bomb: cuentan las peleas de las CTA en que el jugador se anotó como Bomb con esa bomb
+    (la que eligió; si no eligió y está en una sola, esa)."""
+    signups: Dict[int, set] = {}                         # bomb_id -> {(cta_id, uid)}
+    if _has(conn, "cta_bombs"):
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(cta_bombs)")}
+        sel = "cta_id, user_id, bomb_id" if "bomb_id" in cols else "cta_id, user_id, NULL AS bomb_id"
+        for r in conn.execute(f"SELECT {sel} FROM cta_bombs"):
+            uid = int(r["user_id"])
+            if uid not in label:
+                continue
+            mine = bomb_ids.get(uid, [])
+            bid = int(r["bomb_id"]) if r["bomb_id"] is not None else (mine[0] if len(mine) == 1 else None)
+            if bid is not None:
+                signups.setdefault(bid, set()).add((int(r["cta_id"]), uid))
+    out = []
+    for b in bomb_list:
+        bid = int(b["id"])
+        sg = signups.get(bid, set())
+        tot = {"kills": 0, "deaths": 0, "assists": 0, "first5": 0}
+        battles: Dict[str, bool] = {}
+        per: Dict[int, List[int]] = {}
+        for cta_id, uid in sg:
+            for battle_id, f in fights.get(uid, {}).items():
+                if f["cta_id"] != cta_id:
+                    continue
+                battles[battle_id] = f["won"]
+                for k in tot:
+                    tot[k] += f[k]
+                pk = per.setdefault(uid, [0, 0])
+                pk[0] += f["kills"]
+                pk[1] += f["deaths"]
+        top = lambda i: [[label[u], v[i]] for u, v in sorted(per.items(), key=lambda x: (-x[1][i], label[x[0]])) if v[i] > 0][:TOP_BOMB]
+        out.append({"name": b["name"], "members": int(b.get("n") or 0), "signups": len(sg), "ctas": len({c for c, _u in sg}),
+                    "fights": len(battles), "wins": sum(1 for w in battles.values() if w), **tot,
+                    "kda": round((tot["kills"] + tot["assists"]) / max(tot["deaths"], 1), 2),
+                    "top_kills": top(0), "top_deaths": top(1)})
+    return out
 
 
 def _has(conn, table: str) -> bool:
@@ -223,5 +342,6 @@ def push(payload: dict, key: str):
     if not key:
         raise compoweb.WebError("Falta la clave del bot para la web de Smogg (/clave-specs o SMOGG_SPECS_KEY).")
     return compoweb._smogg_post("bot_stats_sync", {"p_key": key, "p_players": payload["players"],
-                                                   "p_warnings": payload["warnings"], "p_ausencias": payload["ausencias"]},
+                                                   "p_warnings": payload["warnings"], "p_ausencias": payload["ausencias"],
+                                                   "p_bombs": payload.get("bombs", [])},
                                 timeout=60)

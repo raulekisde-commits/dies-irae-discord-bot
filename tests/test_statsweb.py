@@ -89,6 +89,52 @@ class StatsWebTests(unittest.TestCase):
         self.assertEqual([x["discord_id"] for x in p["ausencias"]], [str(BOB)])
         self.assertEqual(statsweb.payload_hash(p), statsweb.payload_hash(p))
 
+    def test_winrate_parties_bombs(self):
+        import ctautil as cu
+        cu.init_positions(self.db)
+        conn = connect(self.db)
+        try:
+            conn.execute("UPDATE kb_battles SET ally_kills=10, ally_deaths=4 WHERE battle_id='b1'")      # suelta, ganada
+            for bid, cta, k, d in (("c1", 1, 5, 9), ("c2", 2, 8, 2), ("c3", 3, 6, 1)):
+                conn.execute("INSERT INTO kb_battles(battle_id, cta_id, loaded_by, loaded_at, ally_kills, ally_deaths) VALUES (?,?,1,'x',?,?)",
+                             (bid, cta, k, d))
+            conn.execute("INSERT INTO kb_battles(battle_id, cta_id, loaded_by, loaded_at) VALUES ('old', 1, 1, 'x')")  # sin resultado
+            for bid, nm, k, d, a, f in (("c1", "kingnian", 1, 1, 2, 1), ("c2", "kingnian", 4, 0, 3, 0), ("old", "kingnian", 9, 9, 9, 1),
+                                        ("c3", "zabonin", 2, 1, 1, 0)):
+                conn.execute("INSERT INTO kb_players(battle_id, name_norm, name, kills, deaths, assists, first5) VALUES (?,?,?,?,?,?,?)",
+                             (bid, nm, nm, k, d, a, f))
+            conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (1, ?, '1:3')", (ALICE,))
+            conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (3, ?, '5:1')", (BOB,))
+            conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (2, ?, 'bomb')", (ALICE,))
+            conn.execute("INSERT INTO cta_bombs(cta_id, user_id, added_at) VALUES (2, ?, 'x')", (ALICE,))   # una sola bomb: cuenta esa
+        finally:
+            conn.close()
+        members = {ALICE: {"name": "Alice", "guild": "Smogg", "role_ids": []}, BOB: {"name": "Bob", "guild": "Smogg", "role_ids": []}}
+        p = statsweb.collect(self.db, GUILD, members)
+        by = {x["discord_id"]: x for x in p["players"]}
+        a, b = by[str(ALICE)], by[str(BOB)]
+        self.assertEqual((a["wins"], a["fights"]), (2, 3))            # b1 ganada, c1 perdida, c2 ganada; 'old' no cuenta
+        self.assertEqual(a["detail"]["parties"], [[1, 1, 100, 0, 1]])
+        self.assertEqual(b["detail"]["parties"], [])                   # party 5: fuera del conteo
+        bomb = p["bombs"][0]
+        self.assertEqual((bomb["name"], bomb["signups"], bomb["fights"], bomb["wins"]), ("Bomb A", 1, 1, 1))
+        self.assertEqual((bomb["kills"], bomb["deaths"], bomb["assists"], bomb["first5"], bomb["kda"]), (4, 0, 3, 0, 7.0))
+        self.assertEqual(bomb["top_kills"], [["Alice", 4]])
+        self.assertEqual(bomb["top_deaths"], [])
+
+    def test_ally_totals(self):
+        me = lambda n, a="AL1", g="Smogg": {"Name": n, "GuildName": g, "AllianceId": a}
+        foe = lambda n: {"Name": n, "GuildName": "Enemy", "AllianceId": "AL9"}
+        evs = [{"Killer": me("a"), "Victim": foe("x")}, {"Killer": me("b", g="Friend"), "Victim": foe("y")},
+               {"Killer": foe("x"), "Victim": me("a")}]
+        p = kb.parse_events(evs, ("Smogg", "Smogged"))
+        self.assertEqual((p["ally_kills"], p["ally_deaths"]), (2, 1))   # la guild aliada (misma alianza) también cuenta
+        self.assertTrue(kb.won(2, 1))
+        self.assertFalse(kb.won(1, 1))
+        self.assertIsNone(kb.won(None, 1))
+        noal = [{"Killer": me("a", a=""), "Victim": foe("x")}, {"Killer": foe("x"), "Victim": me("a", a="")}]
+        self.assertEqual(kb.ally_totals(noal, {"smogg"}), (1, 1))
+
     def test_push_needs_key(self):
         import compoweb
         with self.assertRaises(compoweb.WebError):
