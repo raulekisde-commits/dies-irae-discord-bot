@@ -18,7 +18,9 @@ CREATE TABLE IF NOT EXISTS kb_battles (
     loaded_at   TEXT NOT NULL,
     events      INTEGER NOT NULL DEFAULT 0,
     smogg_deaths INTEGER NOT NULL DEFAULT 0,
-    ts_missing  INTEGER NOT NULL DEFAULT 0
+    ts_missing  INTEGER NOT NULL DEFAULT 0,
+    ally_kills  INTEGER,                       -- kills / muertes de la alianza de Smogg en toda la batalla (NULL = cargada antes de guardarlo)
+    ally_deaths INTEGER
 );
 CREATE TABLE IF NOT EXISTS kb_players (
     battle_id  TEXT NOT NULL,
@@ -83,6 +85,10 @@ def init_schema(db_path: str) -> None:
                          ("death_fame", "INTEGER NOT NULL DEFAULT 0")):
             if col not in cols:
                 conn.execute(f"ALTER TABLE kb_players ADD COLUMN {col} {ddl}")
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(kb_battles)")}
+        for col in ("ally_kills", "ally_deaths"):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE kb_battles ADD COLUMN {col} INTEGER")
     finally:
         conn.close()
 
@@ -199,7 +205,58 @@ def parse_events(events: Iterable[dict], guild_name) -> dict:
         e["ip_max"] = max(ips) if ips else None
         e["ip_min"] = min(ips) if ips else None
         e.pop("deaths_list", None)
-    return {"players": players, "events": n_events, "smogg_deaths": len(deaths), "ts_missing": ts_missing}
+    ally_kills, ally_deaths = ally_totals(events, gls)
+    return {"players": players, "events": n_events, "smogg_deaths": len(deaths), "ts_missing": ts_missing,
+            "ally_kills": ally_kills, "ally_deaths": ally_deaths}
+
+
+def _side(p) -> Tuple[str, str]:
+    if not isinstance(p, dict):
+        return "", ""
+    return (str(p.get("AllianceId") or p.get("allianceId") or "").strip(), norm(p.get("GuildName") or p.get("guildName")))
+
+
+def ally_totals(events, gls) -> Tuple[int, int]:
+    """(kills, muertes) de la alianza de la guild en la batalla. La alianza sale de los jugadores de la guild que aparecen;
+    si no tienen alianza, cuentan solo las guilds."""
+    evs = [ev for ev in (events or []) if isinstance(ev, dict)]
+    seen: Dict[str, int] = {}
+    for ev in evs:
+        for p in [ev.get("Killer"), ev.get("Victim")] + list(ev.get("Participants") or ev.get("participants") or []):
+            a, g = _side(p)
+            if a and g in gls:
+                seen[a] = seen.get(a, 0) + 1
+    ally = max(seen, key=seen.get) if seen else ""
+
+    def ours(p) -> bool:
+        a, g = _side(p)
+        return (a == ally) if ally else (g in gls)
+    return sum(1 for ev in evs if ours(ev.get("Killer"))), sum(1 for ev in evs if ours(ev.get("Victim")))
+
+
+def won(ally_kills, ally_deaths) -> Optional[bool]:
+    """Pelea ganada = la alianza terminó con más kills que muertes. None = sin datos."""
+    if ally_kills is None or ally_deaths is None:
+        return None
+    return int(ally_kills) > int(ally_deaths)
+
+
+def set_ally_totals(db_path: str, battle_id: str, ally_kills: int, ally_deaths: int) -> bool:
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            return conn.execute("UPDATE kb_battles SET ally_kills=?, ally_deaths=? WHERE battle_id=?",
+                                (int(ally_kills), int(ally_deaths), battle_id)).rowcount > 0
+    finally:
+        conn.close()
+
+
+def battles_without_result(db_path: str) -> List[str]:
+    conn = connect(db_path)
+    try:
+        return [r["battle_id"] for r in conn.execute("SELECT battle_id FROM kb_battles WHERE ally_kills IS NULL ORDER BY loaded_at")]
+    finally:
+        conn.close()
 
 
 def add_attendees(parsed: dict, names: Iterable[str]) -> None:
@@ -217,8 +274,10 @@ def save_battle(db_path: str, battle_id: str, cta_id: Optional[int], loaded_by: 
         with write_tx(conn):
             if conn.execute("SELECT 1 FROM kb_battles WHERE battle_id=?", (battle_id,)).fetchone():
                 return "dup"
-            conn.execute("INSERT INTO kb_battles(battle_id, cta_id, loaded_by, loaded_at, events, smogg_deaths, ts_missing) VALUES (?,?,?,?,?,?,?)",
-                         (battle_id, cta_id, loaded_by, utcnow_iso(), parsed["events"], parsed["smogg_deaths"], parsed["ts_missing"]))
+            conn.execute("INSERT INTO kb_battles(battle_id, cta_id, loaded_by, loaded_at, events, smogg_deaths, ts_missing, ally_kills, ally_deaths) "
+                         "VALUES (?,?,?,?,?,?,?,?,?)",
+                         (battle_id, cta_id, loaded_by, utcnow_iso(), parsed["events"], parsed["smogg_deaths"], parsed["ts_missing"],
+                          parsed.get("ally_kills"), parsed.get("ally_deaths")))
             for nm, e in parsed["players"].items():
                 for w, uses in (e.get("weapons") or {}).items():
                     conn.execute("INSERT OR IGNORE INTO kb_weapons(battle_id, name_norm, weapon, uses) VALUES (?,?,?,?)", (battle_id, nm, w, int(uses)))

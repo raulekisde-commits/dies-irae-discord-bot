@@ -36,6 +36,7 @@ KB_GUILDS = (GUILD_NAME,) + tuple(x.split(":", 1)[0].strip() for x in os.getenv(
 GUILD_LABEL = "/".join(KB_GUILDS)
 REGION = os.getenv("ALBIONBB_REGION", "eu")
 BASE_URL = f"https://api.albionbb.com/{REGION}"
+RESULTS_BATCH = 150                                     # killboards viejos por uso de /killboard resultados
 from permisos import STAFF_ROLE_ID
 from permisos import CALLER_ROLE_ID
 from permisos import OPINOLOGO_ROLE_ID
@@ -923,8 +924,34 @@ class KillboardCog(commands.Cog):
         firsts = sorted((v for v in p["players"].values() if v.get("death_rank")), key=lambda v: v["death_rank"])[:5]
         txt = (f"🔎 Batalla `{ids[0]}`\n• Eventos recibidos: **{len(events)}**\n• Con hora de muerte (TimeStamp): **{with_ts}**\n"
                f"• Víctimas con IP: **{with_ip}**\n• Con daño de participantes: **{with_dmg}** · con fame: **{with_fame}**\n• Jugadores de {GUILD_LABEL}: **{len(p['players'])}** · muertes propias: **{p['smogg_deaths']}**\n"
+               f"• Alianza: **{p['ally_kills']}** kills · **{p['ally_deaths']}** muertes → {'ganada ✅' if kb.won(p['ally_kills'], p['ally_deaths']) else 'perdida ❌'}\n"
                f"• Primeras muertes propias: " + (", ".join(f"{v['name']} ({(v['death_time'] or 'sin hora')[11:19]})" for v in firsts) or "—") +
                "\n\nSi los eventos son muchos menos que las muertes reales de la batalla, AlbionBB está recortando la lista: avisame antes de confiar en estos números.")
+        await _say(interaction, txt)
+
+    # ---------- /killboard resultados ----------
+    @killboard.command(name="resultados", description="(Staff/Council) Calcula ganada/perdida de los killboards cargados antes (los vuelve a pedir)")
+    async def resultados(self, interaction: discord.Interaction):
+        if not is_staff_or_council(interaction.user):
+            return await _say(interaction, "🔒 Solo el Staff y el Council.")
+        await interaction.response.defer(ephemeral=True)
+        pending = await self.run(kb.battles_without_result)
+        batch, done, failed = pending[:RESULTS_BATCH], 0, []
+        for bid in batch:                                   # de a uno y con pausa, para no saturar AlbionBB
+            try:
+                events = await self.fetch_json(f"{BASE_URL}/battles/kills", {"ids": bid})
+                if not isinstance(events, list) or not events:
+                    raise RuntimeError("sin eventos")
+                k, d = kb.ally_totals(events, {kb.norm(g) for g in KB_GUILDS})
+                await self.run(kb.set_ally_totals, bid, k, d)
+                done += 1
+            except Exception as exc:
+                failed.append(f"`{bid}` ({exc})")
+            await asyncio.sleep(1.5)
+        left = len(pending) - len(batch)
+        txt = f"✅ Calculé {done} de {len(batch)} killboards." + (f" Quedan {left}: volvé a usar el comando." if left else "")
+        if failed:
+            txt += "\n❌ No pude: " + ", ".join(failed[:10]) + (" …" if len(failed) > 10 else "")
         await _say(interaction, txt)
 
     # ---------- tops ----------
