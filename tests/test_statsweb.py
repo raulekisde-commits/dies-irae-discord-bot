@@ -103,7 +103,10 @@ class StatsWebTests(unittest.TestCase):
                                         ("c3", "zabonin", 2, 1, 1, 0)):
                 conn.execute("INSERT INTO kb_players(battle_id, name_norm, name, kills, deaths, assists, first5) VALUES (?,?,?,?,?,?,?)",
                              (bid, nm, nm, k, d, a, f))
-            conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (1, ?, '1:3')", (ALICE,))
+            healer = next(rid for rid, n in cu.PLAYED_ROLES.items() if n == "Healer")
+            conn.executescript("CREATE TABLE IF NOT EXISTS cta_runs (id INTEGER PRIMARY KEY, guild_id INTEGER, status TEXT, closes_at TEXT, kind TEXT DEFAULT 'cta');")
+            conn.execute("INSERT INTO cta_runs(id, guild_id, status) VALUES (1, ?, 'closed')", (GUILD,))
+            conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key, role_id) VALUES (1, ?, '1:3', ?)", (ALICE, healer))
             conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (3, ?, '5:1')", (BOB,))
             conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (2, ?, 'bomb')", (ALICE,))
             conn.execute("INSERT INTO cta_bombs(cta_id, user_id, added_at) VALUES (2, ?, 'x')", (ALICE,))   # una sola bomb: cuenta esa
@@ -115,6 +118,7 @@ class StatsWebTests(unittest.TestCase):
         a, b = by[str(ALICE)], by[str(BOB)]
         self.assertEqual((a["wins"], a["fights"]), (2, 3))            # b1 ganada, c1 perdida, c2 ganada; 'old' no cuenta
         self.assertEqual(a["detail"]["parties"], [[1, 1, 100, 0, 1]])
+        self.assertEqual(a["detail"]["roles_played"], [["Healer", 1, 100, 0, 1]])   # CTA 1: c1 perdida
         self.assertEqual(b["detail"]["parties"], [])                   # party 5: fuera del conteo
         bomb = p["bombs"][0]
         self.assertEqual((bomb["name"], bomb["signups"], bomb["fights"], bomb["wins"]), ("Bomb A", 1, 1, 1))
