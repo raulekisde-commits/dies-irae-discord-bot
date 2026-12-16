@@ -60,6 +60,8 @@ class ReglasTests(unittest.TestCase):
         self.assertFalse(bnd.can_bump(set(), False, set(), 0))
         self.assertFalse(bnd.can_bump(set(), True, set(), 0, occupant_has_scout=True))     # con scout no lo pisa otro con scout...
         self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, set(), 3, occupant_has_scout=True))  # ...salvo smogg-gm
+        self.assertFalse(bnd.can_bump(set(), True, set(), 0, already_bumped=True))          # con scout se pisa una sola vez
+        self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, set(), 0, already_bumped=True))
 
     def test_parse_thread_cmd(self):
         p = bnd.parse_thread_cmd
@@ -69,6 +71,7 @@ class ReglasTests(unittest.TestCase):
         self.assertEqual(p("bg"), ("join", "bg"))
         self.assertEqual(p("-3"), ("leave", "p:3"))
         self.assertEqual(p("-"), ("leave", None))
+        self.assertEqual(p("-scout"), ("leave", "scout"))
         self.assertIsNone(p("hola"))
 
     def test_parse_cambio(self):
@@ -115,6 +118,24 @@ class WBTests(Base):
         keys = {s.user_id: s.slot_key for s in bdb.active_signups(self.db, rid)}
         self.assertEqual(keys[300], "p:2")
         self.assertEqual(bdb.leave(self.db, rid, 300), "p:2")
+
+    def test_scout_pisa_una_vez_y_maximo_3(self):
+        rid = self.run_()
+        bdb.take_slot(self.db, rid, 100, "p:1")
+        bdb.take_slot(self.db, rid, 101, "p:2")
+        bdb.take_slot(self.db, rid, 200, "p:1", has_scout=True, replace_user=100)
+        self.assertTrue(bdb.has_bumped(self.db, rid, 200))
+        bdb.take_slot(self.db, rid, 102, "p:3", replace_user=None, assigned_by=1)
+        self.assertFalse(bdb.has_bumped(self.db, rid, 102))
+        for u in (201, 202):
+            bdb.take_slot(self.db, rid, u, "bg", has_scout=True)
+        with self.assertRaises(bdb.SlotError):                                            # el 4.º con scout no entra como scout
+            bdb.take_slot(self.db, rid, 203, "bg", has_scout=True)
+        bdb.take_slot(self.db, rid, 203, "bg")
+        with self.assertRaises(bdb.SlotError):
+            bdb.set_has_scout(self.db, rid, 203, True)
+        self.assertTrue(bnd.scouts_full(bdb.active_signups(self.db, rid), 203))
+        self.assertFalse(bnd.scouts_full(bdb.active_signups(self.db, rid), 200))
 
     def test_cambiar_scout(self):
         rid = self.run_()
