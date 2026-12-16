@@ -114,6 +114,14 @@ CREATE TABLE IF NOT EXISTS wb_signups (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wb_signups_slot ON wb_signups(run_id, slot_key) WHERE left_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wb_signups_user ON wb_signups(run_id, user_id) WHERE left_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_wb_signups_user ON wb_signups(user_id);
+CREATE TABLE IF NOT EXISTS wb_bumps (                   -- quién pisó a quién (con scout se pisa una sola vez por /wb)
+    run_id     INTEGER NOT NULL,
+    bumper_id  INTEGER NOT NULL,
+    bumped_id  INTEGER NOT NULL,
+    slot_key   TEXT NOT NULL,
+    at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_wb_bumps ON wb_bumps(run_id, bumper_id);
 CREATE TABLE IF NOT EXISTS wb_vacancies (               -- slots liberados con !cambio durante la actividad
     run_id    INTEGER NOT NULL,
     slot_key  TEXT NOT NULL,
@@ -761,6 +769,8 @@ def take_slot(db_path: str, run_id: int, user_id: int, slot_key: str, *, chosen_
                 if vac is None:
                     raise SlotError("La inscripción está cerrada: solo se puede entrar en un slot liberado con !cambio.")
             mine = next((s for s in rows if s.user_id == user_id), None)
+            if has_scout and not (mine and mine.has_scout) and sum(1 for s in rows if s.has_scout and s.user_id != user_id) >= SCOUT_LIMIT:
+                raise SlotError(f"Ya hay {SCOUT_LIMIT} anotados con scout (entran solo los primeros {SCOUT_LIMIT}).")
             if running and mine is not None:
                 raise SlotError("Ya estás anotado en este World Boss.")
             occupant = next((s for s in rows if s.slot_key == slot_key), None)
@@ -769,6 +779,9 @@ def take_slot(db_path: str, run_id: int, user_id: int, slot_key: str, *, chosen_
                 if replace_user is None or occupant.user_id != replace_user:
                     raise SlotError("Ese slot ya está ocupado.")
                 replaced = occupant.user_id
+                if assigned_by is None:                                  # se pisó solo (no lo anotó un caller)
+                    conn.execute("INSERT INTO wb_bumps(run_id, bumper_id, bumped_id, slot_key, at) VALUES (?,?,?,?,?)",
+                                 (run_id, user_id, replaced, slot_key, now_s))
                 if running:
                     conn.execute("UPDATE wb_signups SET left_at=?, left_reason='pisado' WHERE id=?", (now_s, occupant.id))
                 else:
@@ -810,8 +823,22 @@ def set_has_scout(db_path: str, run_id: int, user_id: int, value: bool) -> Optio
                 return None
             if not value and str(r["slot_key"]).startswith("scout:"):
                 raise SlotError("Estás en un lugar de Scout: para sacarte el scout primero cambiá de posición.")
+            if value:
+                n = conn.execute("SELECT COUNT(*) FROM wb_signups WHERE run_id=? AND left_at IS NULL AND has_scout=1 AND user_id<>?",
+                                 (run_id, user_id)).fetchone()[0]
+                if n >= SCOUT_LIMIT:
+                    raise SlotError(f"Ya hay {SCOUT_LIMIT} anotados con scout (entran solo los primeros {SCOUT_LIMIT}).")
             conn.execute("UPDATE wb_signups SET has_scout=? WHERE id=?", (int(value), r["id"]))
             return r["slot_key"]
+    finally:
+        conn.close()
+
+
+def has_bumped(db_path: str, run_id: int, user_id: int) -> bool:
+    """True si la persona ya pisó a alguien en este /wb."""
+    conn = connect(db_path)
+    try:
+        return conn.execute("SELECT 1 FROM wb_bumps WHERE run_id=? AND bumper_id=? LIMIT 1", (run_id, user_id)).fetchone() is not None
     finally:
         conn.close()
 

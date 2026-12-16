@@ -37,6 +37,7 @@ ROLE_MIEMBRO = _env_id("BND_MIEMBRO_ROLE_ID", 1509704233816031352)       # invit
 ROLE_OFFICER = _env_id("BND_OFFICER_ROLE_ID", 1574534547608182887)
 ROLE_RECLUTADOR = _env_id("BND_RECLUTADOR_ROLE_ID", 1574535290305912902)
 ROLE_WB_CALLER = _env_id("BND_WB_CALLER_ROLE_ID", 1512845515220320338)
+ROLE_WB_MANAGER = _env_id("BND_WB_MANAGER_ROLE_ID", 1509700396816535703)  # puede anotar / desanotar gente en el /wb
 
 SMOGG_PRIORITY_MINUTES = 5          # los primeros 5 min solo se anota gente de Smogg...
 SMOGG_PRIORITY_COUNT = 2            # ...o hasta que se anoten 2 de Smogg
@@ -130,18 +131,26 @@ def smogg_only_now(run: bdb.Run, signups: List[bdb.Signup], now=None) -> bool:
 
 
 def can_bump(actor_roles: Set[int], actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int,
-             occupant_has_scout: bool = False) -> bool:
+             occupant_has_scout: bool = False, already_bumped: bool = False) -> bool:
     """smogg-gm pisa cualquier slot. Con scout y mientras haya lugar de Scout (menos de 3 ocupados), se pisa a quien
-    no tenga scout y no sea smogg-gm ni Officer."""
+    no tenga scout y no sea smogg-gm ni Officer, y una sola vez por /wb."""
     if ROLE_GM in actor_roles:
         return True
-    if actor_has_scout and scouts_taken < bdb.SCOUT_LIMIT and not occupant_has_scout:
+    if actor_has_scout and scouts_taken < bdb.SCOUT_LIMIT and not occupant_has_scout and not already_bumped:
         return not (occupant_roles & {ROLE_GM, ROLE_OFFICER})
     return False
 
 
-def bump_block(actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int, occupant_has_scout: bool) -> str:
+def scouts_full(signups, user_id: int) -> bool:
+    """True si ya hay 3 anotados con scout sin contar a esta persona (solo los primeros 3 figuran con scout)."""
+    return sum(1 for s in signups if s.has_scout and s.user_id != user_id) >= bdb.SCOUT_LIMIT
+
+
+def bump_block(actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int, occupant_has_scout: bool,
+               already_bumped: bool = False) -> str:
     """Por qué no se puede pisar a quien ocupa el slot (para explicarlo en el hilo)."""
+    if already_bumped and actor_has_scout and not occupant_has_scout:
+        return "no podés pisarlo: con scout se pisa a una sola persona por World Boss y vos ya pisaste a alguien"
     if occupant_has_scout:
         return "tiene scout: solo un smogg-gm puede pisarlo"
     if occupant_roles & {ROLE_GM, ROLE_OFFICER}:
@@ -157,7 +166,7 @@ WB_LEAVE_WORDS = {"-", "salir", "cancelar", "baja"}
 def parse_thread_cmd(text: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
     """Lo que se escribe en el hilo del /wb (igual que /cta).
     `5` / `#5` → ("join", "p:5") · `scout` → ("join", "scout") · `bg` → ("join", "bg") · `-5` → ("leave", "p:5")
-    · `-` / `salir` → ("leave", None) · otro texto → None."""
+    · `-scout` → ("leave", "scout") · `-` / `salir` → ("leave", None) · otro texto → None."""
     t = (text or "").strip().lower()
     if not t:
         return None
@@ -166,6 +175,8 @@ def parse_thread_cmd(text: Optional[str]) -> Optional[Tuple[str, Optional[str]]]
         return "join", f"p:{int(m.group(1))}"
     if t == "scout":
         return "join", "scout"
+    if re.fullmatch(r"[-−–]\s*scout", t):
+        return "leave", "scout"
     if t in ("bg", "bodyguard"):
         return "join", "bg"
     m = re.fullmatch(r"[-−–]\s*#?\s*(\d{1,3})", t)
@@ -775,12 +786,12 @@ class BoundersCog(commands.Cog):
         desc.append("")
         with_scout = sum(1 for s in signups if s.has_scout)
         desc.append(f"**🔭 Scout ({len(scouts)}/{bdb.SCOUT_LIMIT}):** " + (" ".join(f"<@{s.user_id}>" for s in scouts) or "—")
-                    + (f" · 🔁 {len(scout_vac)} libre(s)" if scout_vac else "") + f" · Anotados con scout: **{with_scout}**")
+                    + (f" · 🔁 {len(scout_vac)} libre(s)" if scout_vac else "") + f" · Anotados con scout: **{with_scout}/{bdb.SCOUT_LIMIT}**")
         desc.append(f"**🛡️ BodyGuard ({len(bgs)}):** " + (" ".join(f"<@{s.user_id}>" for s in bgs) or "—")
                     + (f" · 🔁 {len(bg_vac)} libre(s)" if bg_vac else ""))
         if run.status in bdb.ACTIVE:
             desc.append("")
-            desc.append("✍️ Anotate escribiendo en el hilo el **número** de la posición (o `scout` / `bg`). `-` para salir.")
+            desc.append("✍️ Anotate escribiendo en el hilo el **número** de la posición (o `scout` / `bg`). `-` para salir, `-scout` para dejar el scout.")
         creator = await self._member(self.guild, run.created_by)
         desc.append("")
         desc.append(f"Para entrar a la party: `/join {getattr(creator, 'display_name', None) or run.created_by}`")
@@ -838,6 +849,9 @@ class BoundersCog(commands.Cog):
         by_slot = {s.slot_key: s for s in signups}
         scouts_taken = sum(1 for s in signups if s.slot_key.startswith("scout:"))
         aroles = role_ids(actor)
+        bumped = await self.run(bdb.has_bumped, run_id, target_id)
+        if has_scout and scouts_full(signups, target_id):
+            has_scout = False
         out = []
         for p in run.positions:
             key = f"p:{p['no']}"
@@ -846,7 +860,7 @@ class BoundersCog(commands.Cog):
                 out.append((slot_label(run, key), key, "Libre"))
             elif s.user_id != target_id:
                 occ = await self._member(self.guild, s.user_id)
-                if caller_assign or can_bump(aroles, has_scout, role_ids(occ), scouts_taken, s.has_scout):
+                if caller_assign or can_bump(aroles, has_scout, role_ids(occ), scouts_taken, s.has_scout, bumped):
                     name = getattr(occ, "display_name", str(s.user_id))
                     out.append((slot_label(run, key), f"{key}|{s.user_id}", f"Ocupado por {name}: lo pisás"))
         if has_scout and scouts_taken < bdb.SCOUT_LIMIT:
@@ -887,15 +901,20 @@ class BoundersCog(commands.Cog):
                 return block
         if option == "basilisk" and ROLE_BASILISK not in troles:
             return f"🔒 Para ir Basilisk necesitás el rol <@&{ROLE_BASILISK}>."
+        signups = await self.run(bdb.active_signups, run_id)
+        scout_note = ""
         if slot_key == "scout" or slot_key.startswith("scout:"):
             has_scout = True
+        elif has_scout and scouts_full(signups, target_id):       # solo los primeros 3 figuran con scout
+            has_scout = False
+            scout_note = f" Ya hay {bdb.SCOUT_LIMIT} anotados con scout: quedaste **sin scout**."
         if replace_user is not None and not caller_assign:          # se vuelve a validar al confirmar (pudo cambiar en el medio)
-            signups = await self.run(bdb.active_signups, run_id)
             occ = await self._member(self.guild, replace_user)
             scouts_taken = sum(1 for s in signups if s.slot_key.startswith("scout:"))
             occ_scout = any(s.user_id == replace_user and s.has_scout for s in signups)
-            if not can_bump(role_ids(actor), has_scout, role_ids(occ), scouts_taken, occ_scout):
-                return "❌ Ya no podés pisar ese slot."
+            bumped = await self.run(bdb.has_bumped, run_id, target_id)
+            if not can_bump(role_ids(actor), has_scout, role_ids(occ), scouts_taken, occ_scout, bumped):
+                return "❌ Ya no podés pisar ese slot." + (" Con scout se pisa a una sola persona por World Boss." if bumped else "")
         try:
             key, replaced = await self.run(bdb.take_slot, run_id, target_id, slot_key, chosen_option=option, has_scout=has_scout,
                                            is_smogg=ROLE_SMOGG in troles, assigned_by=(actor.id if caller_assign else None),
@@ -911,7 +930,8 @@ class BoundersCog(commands.Cog):
             await self.thread_say(run, f"🔁 <@{target_id}> entra en el slot **{_esc(label)}** (cambio).")
         await self.refresh_panel(run_id)
         who = "Quedaste" if not caller_assign else f"<@{target_id}> quedó"
-        return f"✅ {who} anotado en **{_esc(label)}**" + (f" ({'Basilisk' if option == 'basilisk' else _esc(option)})" if option else "") + "."
+        return (("ℹ️" if scout_note else "✅") + f" {who} anotado en **{_esc(label)}**"
+                + (f" ({'Basilisk' if option == 'basilisk' else _esc(option)})" if option else "") + "." + scout_note)
 
     async def on_build(self, interaction: discord.Interaction):
         """«Ver mi build»: la build del slot donde está anotado quien lo toca (misma lógica que /cta)."""
@@ -950,6 +970,11 @@ class BoundersCog(commands.Cog):
 
     def _can_drive(self, member, run: bdb.Run) -> bool:
         return member.id == run.created_by
+
+    @staticmethod
+    def can_manage(member, run: bdb.Run) -> bool:
+        """Anotar / desanotar a otra gente: quien tiró el /wb, smogg-gm o el rol ROLE_WB_MANAGER."""
+        return member.id == run.created_by or bool(role_ids(member) & {ROLE_GM, ROLE_WB_MANAGER})
 
     async def on_start(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)
@@ -1076,26 +1101,26 @@ class BoundersCog(commands.Cog):
         await self.delete_thread(run)
         await _say(interaction, "✖️ World Boss cancelado: no suma stats.")
 
-    @app_commands.command(name="wb-anotar", description="(Wb Caller) Anotar a alguien en el World Boss activo (pisa el slot si está ocupado)")
+    @app_commands.command(name="wb-anotar", description="(Quien tiró el /wb / smogg-gm) Anotar a alguien en el World Boss activo (pisa el slot)")
     @app_commands.describe(usuario="A quién anotar")
     async def wb_anotar(self, interaction: discord.Interaction, usuario: discord.Member):
-        if not self.is_caller(interaction.user):
-            return await _say(interaction, "❌ Solo Wb Caller o administradores.")
         run = await self.run(bdb.active_run, self.guild_id)
         if run is None:
             return await _say(interaction, "❌ No hay un World Boss activo.")
+        if not self.can_manage(interaction.user, run):
+            return await _say(interaction, f"❌ Solo quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}> pueden anotar o sacar a otras personas.")
         flow = SignupFlow(self, run.id, interaction.user.id, target_id=usuario.id)
         flow.ask_scout()
         await interaction.response.send_message(f"Anotando a {usuario.mention}: ¿tiene **scout**?", view=flow, ephemeral=True, allowed_mentions=NO_MENTIONS)
 
-    @app_commands.command(name="wb-desanotar", description="(Wb Caller) Sacar a alguien del World Boss activo")
+    @app_commands.command(name="wb-desanotar", description="(Quien tiró el /wb / smogg-gm) Sacar a alguien del World Boss activo")
     @app_commands.describe(usuario="A quién sacar")
     async def wb_desanotar(self, interaction: discord.Interaction, usuario: discord.Member):
-        if not self.is_caller(interaction.user):
-            return await _say(interaction, "❌ Solo Wb Caller o administradores.")
         run = await self.run(bdb.active_run, self.guild_id)
         if run is None:
             return await _say(interaction, "❌ No hay un World Boss activo.")
+        if not self.can_manage(interaction.user, run):
+            return await _say(interaction, f"❌ Solo quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}> pueden anotar o sacar a otras personas.")
         key = await self.run(bdb.remove_user, run.id, usuario.id)
         if key is None:
             return await _say(interaction, "ℹ️ No estaba anotado.")
@@ -1165,9 +1190,9 @@ class BoundersCog(commands.Cog):
         if cmd is None:
             return
         action, key = cmd
-        caller = self.is_caller(message.author)
+        caller = self.can_manage(message.author, run)
         if mentions and not caller:
-            return await self._reply(message, "❌ Solo un Wb Caller puede anotar o sacar a otras personas.")
+            return await self._reply(message, f"❌ Solo quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}> pueden anotar o sacar a otras personas.")
         if key and key.startswith("p:") and not any(f"p:{p.get('no')}" == key for p in run.positions):
             return await self._reply(message, f"❌ La posición {key[2:]} no existe. Elegí un número del 1 al {len(run.positions)}.")
         if action == "leave":
@@ -1180,6 +1205,8 @@ class BoundersCog(commands.Cog):
 
     async def thread_leave(self, message: discord.Message, run: bdb.Run, mentions, key: Optional[str], caller: bool):
         author = message.author
+        if key == "scout" and not mentions:                       # «-scout»: dejar de figurar como scout
+            return await self.thread_unscout(message, run)
         if run.status == "running" and not (caller and (mentions or key)):
             return await self._reply(message, "ℹ️ El World Boss ya arrancó: para dejar tu lugar escribí `!cambio`.")
         if mentions or key:                                        # «@persona -» (caller) o «-5»
@@ -1200,7 +1227,7 @@ class BoundersCog(commands.Cog):
                     continue
                 done.append((uid, k))
                 if uid != author.id:
-                    await self._dm(uid, f"ℹ️ Un Wb Caller te sacó del World Boss (slot {slot_label(run, k)}).")
+                    await self._dm(uid, f"ℹ️ Te sacaron del World Boss (slot {slot_label(run, k)}).")
             if done:
                 await self.refresh_panel(run.id)
                 await self._ok(message, " ".join(f"Saqué a <@{u}> de **{_esc(slot_label(run, k))}**." for u, k in done))
@@ -1210,6 +1237,25 @@ class BoundersCog(commands.Cog):
             return await self._reply(message, "ℹ️ No estás anotado en este World Boss.")
         await self.refresh_panel(run.id)
         await self._ok(message, f"Saliste de **{_esc(slot_label(run, k))}**.")
+
+    async def thread_unscout(self, message: discord.Message, run: bdb.Run):
+        """«-scout»: en un lugar de Scout te desanota de ese lugar; en otra posición te deja anotado sin scout."""
+        mine = next((x for x in await self.run(bdb.active_signups, run.id) if x.user_id == message.author.id), None)
+        if mine is None:
+            return await self._reply(message, "ℹ️ No estás anotado en este World Boss.")
+        if mine.slot_key.startswith("scout:"):
+            if run.status == "running":
+                return await self._reply(message, "ℹ️ El World Boss ya arrancó: para dejar tu lugar de Scout escribí `!cambio`.")
+            k = await self.run(bdb.leave, run.id, message.author.id)
+            if k is None:
+                return await self._reply(message, "ℹ️ No estás anotado en este World Boss.")
+            await self.refresh_panel(run.id)
+            return await self._ok(message, f"Saliste de **{_esc(slot_label(run, k))}**.")
+        if not mine.has_scout:
+            return await self._reply(message, "ℹ️ No figurás con scout.")
+        await self.run(bdb.set_has_scout, run.id, message.author.id, False)
+        await self.refresh_panel(run.id)
+        await self._ok(message, f"Seguís en **{_esc(slot_label(run, mine.slot_key))}**, ahora sin scout.")
 
     async def thread_join(self, message: discord.Message, run: bdb.Run, target, key: str):
         """Anota a `target` (quien escribe, o a quien etiqueta el caller) en el slot. Explica en el hilo por qué no se puede."""
@@ -1286,8 +1332,12 @@ class BoundersCog(commands.Cog):
                 if not by_caller:
                     scouts_taken = sum(1 for x in signups if x.slot_key.startswith("scout:"))
                     occ_roles = role_ids(await self._member(self.guild, occ.user_id))
-                    if not can_bump(role_ids(actor), has_scout, occ_roles, scouts_taken, occ.has_scout):
-                        why = bump_block(has_scout, occ_roles, scouts_taken, occ.has_scout)
+                    scout = has_scout and not scouts_full(signups, target.id)
+                    bumped = await self.run(bdb.has_bumped, run_id, target.id)
+                    if not can_bump(role_ids(actor), scout, occ_roles, scouts_taken, occ.has_scout, bumped):
+                        why = bump_block(scout, occ_roles, scouts_taken, occ.has_scout, bumped)
+                        if scout != has_scout:
+                            why += f" (ya hay {bdb.SCOUT_LIMIT} anotados con scout, así que contás sin scout)"
                         return await show(f"❌ **{_esc(slot_label(run, key))}** la tiene <@{occ.user_id}>, que {why}. Elegí otra posición.")
                 replace = occ.user_id
         choices = await self.option_choices(run_id, key, target.id)
@@ -1326,8 +1376,9 @@ class BoundersCog(commands.Cog):
                                        mention_author=False, allowed_mentions=NO_MENTIONS)
         _ok, number = parsed
         if number is not None:
-            if not self.is_caller(message.author):
-                return await message.reply("❌ `!cambio <slot>` es solo para Wb Caller.", mention_author=False, allowed_mentions=NO_MENTIONS)
+            if not self.can_manage(message.author, run):
+                return await message.reply(f"❌ `!cambio <slot>` es solo para quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}>.",
+                                           mention_author=False, allowed_mentions=NO_MENTIONS)
             if not any(str(p.get("no")) == str(number) for p in run.positions):
                 return await message.reply("❌ Ese slot no existe.", mention_author=False, allowed_mentions=NO_MENTIONS)
             key = f"p:{number}"
@@ -1342,7 +1393,7 @@ class BoundersCog(commands.Cog):
             return await message.reply(f"❌ {exc}", mention_author=False, allowed_mentions=NO_MENTIONS)
         await self.refresh_panel(run.id)
         if prev and prev != message.author.id:
-            await self._dm(prev, f"ℹ️ Un Wb Caller liberó tu slot **{slot_label(run, key)}** en el World Boss.")
+            await self._dm(prev, f"ℹ️ Liberaron tu slot **{slot_label(run, key)}** en el World Boss.")
         ch = await self._get_channel(run.channel_id)
         if ch is not None:
             who = f" (se va <@{prev}>)" if prev else ""
