@@ -696,7 +696,6 @@ class KillboardCog(commands.Cog):
 
     _autowarn_col_ready = False
     AUTOWARN_HEADERS = {
-        "voice_missing": "📵 **Anotados que NO estuvieron en voz**",
         "voice_extra": "🎧 **Estuvieron en voz sin estar anotados**",
         "kb_missing": "🗡️ **Anotados que NO aparecen en el killboard**",
         "weapon_mismatch": "🔀 **Usaron otra arma que la de su posición**",

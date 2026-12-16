@@ -1,5 +1,4 @@
 """Warnings automáticos de una CTA terminada (sin Discord):
-· anotado y NO estuvo en el canal de voz (los anotados como Bomb no cuentan),
 · anotado y NO aparece en el killboard (solo con killboard cargado y personaje registrado),
 · estuvo en voz (el mínimo de ctavoice) sin estar anotado (los Bomb no cuentan),
 · en el killboard usó un arma distinta a la de su posición (sin tier ni encantamiento; ver killboards.weapon_mismatches),
@@ -15,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS cta_auto_warnings (
     cta_id     INTEGER NOT NULL,
     user_id    INTEGER NOT NULL,
-    kind       TEXT NOT NULL,          -- voice_missing | voice_extra | kb_missing | weapon_mismatch | skipper
+    kind       TEXT NOT NULL,          -- voice_extra | kb_missing | weapon_mismatch | skipper
     warning_id INTEGER NOT NULL,
     PRIMARY KEY (cta_id, user_id, kind)
 );
@@ -27,12 +26,11 @@ CREATE TABLE IF NOT EXISTS cta_auto_warning_dms (   -- a quién ya se le avisó 
 );
 """
 
-KINDS = ("voice_missing", "voice_extra", "kb_missing", "weapon_mismatch", "skipper")   # orden en el hilo de stats
+KINDS = ("voice_extra", "kb_missing", "weapon_mismatch", "skipper")   # orden en el hilo de stats
 
 
 def reason(kind: str, title: str) -> str:
     return {
-        "voice_missing": f"{title}: se anotó y no estuvo en el canal de voz",
         "kb_missing": f"{title}: se anotó y no aparece en el killboard",
         "voice_extra": f"{title}: estuvo en el canal de voz sin estar anotado",
         "weapon_mismatch": f"{title}: usó un arma distinta a la de su posición",
@@ -46,6 +44,10 @@ def init_schema(db_path: str) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        with write_tx(conn):       # el warning por no estar en voz se eliminó: se borran los que quedaron
+            conn.execute("DELETE FROM warnings WHERE id IN (SELECT warning_id FROM cta_auto_warnings WHERE kind='voice_missing')")
+            conn.execute("DELETE FROM cta_auto_warnings WHERE kind='voice_missing'")
+            conn.execute("DELETE FROM cta_auto_warning_dms WHERE kind='voice_missing'")
     finally:
         conn.close()
 
@@ -60,7 +62,6 @@ def compute(positions: Iterable[dict], voice_secs: Dict[int, float], min_secs: i
     out = {k: set() for k in KINDS}
     if voice_secs:                                    # sin datos de voz (no hubo seguimiento) no se compara
         voice = {u for u, s in voice_secs.items() if s >= min_secs}
-        out["voice_missing"] = (signed - bombs) - voice
         out["voice_extra"] = voice - signed - bombs
     if kb_loaded:
         names = set(kb_names)
