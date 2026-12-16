@@ -949,14 +949,14 @@ class BoundersCog(commands.Cog):
         await _say(interaction, "✅ Ahora figurás **con scout** 🔭." if not mine.has_scout else "✅ Ahora figurás **sin scout**.")
 
     def _can_drive(self, member, run: bdb.Run) -> bool:
-        return member.id == run.created_by or self.is_caller(member)
+        return member.id == run.created_by
 
     async def on_start(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)
         if run is None:
             return
         if not self._can_drive(interaction.user, run):
-            return await _say(interaction, "❌ Solo quien tiró el /wb o un Wb Caller puede empezar.")
+            return await _say(interaction, "❌ Solo quien tiró el /wb puede empezar.")
         if not await self.run(bdb.start_run, run.id):
             return await _say(interaction, "ℹ️ Ya había empezado.")
         await interaction.response.defer()
@@ -970,7 +970,7 @@ class BoundersCog(commands.Cog):
         if run is None:
             return
         if not self._can_drive(interaction.user, run):
-            return await _say(interaction, "❌ Solo quien tiró el /wb o un Wb Caller puede finalizar.")
+            return await _say(interaction, "❌ Solo quien tiró el /wb puede finalizar.")
         if run.status != "running":
             return await _say(interaction, "ℹ️ Todavía no empezó: usá **Empezar** o **Cancelar**.")
         if not await self.run(bdb.end_run, run.id):
