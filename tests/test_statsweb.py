@@ -120,6 +120,10 @@ class StatsWebTests(unittest.TestCase):
         self.assertEqual(a["detail"]["parties"], [[1, 1, 100, 0, 1]])
         self.assertEqual(a["detail"]["roles_played"], [["Healer", 1, 100, 0, 1]])   # CTA 1: c1 perdida
         self.assertEqual(b["detail"]["parties"], [])                   # party 5: fuera del conteo
+        wr = statsweb.player_winrate(self.db, ALICE, ["kingnian"])
+        self.assertEqual((wr["wins"], wr["fights"], wr["parties"], wr["roles"], wr["bomb"]), (2, 3, [[1, 1, 100, 0, 1]], [["Healer", 0, 1]], [1, 1]))
+        self.assertIn("67%", statsweb.winrate_text(wr))
+        self.assertIsNone(statsweb.winrate_text({"wins": 0, "fights": 0}))
         bomb = p["bombs"][0]
         self.assertEqual((bomb["name"], bomb["signups"], bomb["fights"], bomb["wins"]), ("Bomb A", 1, 1, 1))
         self.assertEqual((bomb["kills"], bomb["deaths"], bomb["assists"], bomb["first5"], bomb["kda"]), (4, 0, 3, 0, 7.0))
