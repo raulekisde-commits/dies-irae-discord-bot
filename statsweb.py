@@ -165,6 +165,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
     try:
         fights = _fights(conn, names_of)
         parties = _parties(conn, uids)
+        role_ctas = _role_ctas(conn, uids)
         for uid in uids:
             info = members[uid]
             chars = [r.char_name for r in regs[uid]]
@@ -201,7 +202,8 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                 "detail": {
                     "parties": _party_detail(parties.get(uid, {}), fights.get(uid, {})),
                     "weapons": _weapons_of(conn, names),
-                    "roles_played": [[n, c, round(100.0 * c / played_total)] for n, c in roles_played],
+                    "roles_played": [[n, c, round(100.0 * c / played_total), *_role_wr(role_ctas.get(uid, {}), n, fights.get(uid, {}))]
+                                     for n, c in roles_played],
                     "orbs": {k: [orbs[k][r] for r in odb.RARITIES] for k in odb.KINDS},
                     "wb": {"hours": round(w.seconds / 3600, 1), "parties": w.parties,
                            "basi_hours": round(w.basi_seconds / 3600, 1), "basi_count": w.basi_count},
@@ -272,6 +274,27 @@ def _parties(conn, uids: List[int]) -> Dict[int, Dict[int, int]]:
             continue
         out.setdefault(int(r["user_id"]), {})[int(r["cta_id"])] = party
     return out
+
+
+def _role_ctas(conn, uids: List[int]) -> Dict[int, Dict[int, str]]:
+    """{discord_id: {cta_id: nombre del rol con que se anotó}} (mismo criterio que killboard_db.role_counts)."""
+    import ctautil as cu
+    if not uids or not _has(conn, "cta_positions"):
+        return {}
+    want, out = set(uids), {}
+    for r in conn.execute("SELECT cta_id, user_id, role_id, role_name FROM cta_positions"):
+        if int(r["user_id"]) not in want:
+            continue
+        name = cu.PLAYED_ROLES.get(int(r["role_id"]), str(r["role_id"])) if r["role_id"] is not None else (r["role_name"] or "").strip()
+        if name:
+            out.setdefault(int(r["user_id"]), {})[int(r["cta_id"])] = name
+    return out
+
+
+def _role_wr(by_cta: Dict[int, str], role: str, fights: Dict[str, dict]) -> List[int]:
+    """[ganadas, peleas] de las CTA en que se anotó con ese rol."""
+    ctas = {c for c, n in by_cta.items() if n == role}
+    return list(_winrate(f for f in fights.values() if f["cta_id"] in ctas))
 
 
 def _party_detail(by_cta: Dict[int, int], fights: Dict[str, dict]) -> List[list]:
