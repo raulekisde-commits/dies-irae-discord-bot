@@ -368,7 +368,7 @@ class AutowarnDMTests(KBBase):
         run(go())
 
     def test_no_manda_md_por_ningun_warning(self):
-        added, removed = self.warn({"kb_missing": {101}, "weapon_mismatch": {102}, "voice_missing": {103}})
+        added, removed = self.warn({"kb_missing": {101}, "weapon_mismatch": {102}, "skipper": {103}})
         self.flush(added, removed, {102: " · P1-1 · anotado: Holy Staff · usó: Fire Staff"})
         self.assertEqual(self.dms, [])                                            # MD de warnings desactivados
         self.flush(*self.warn({}))                                                # al quitarse tampoco hay MD
