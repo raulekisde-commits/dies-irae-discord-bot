@@ -37,6 +37,7 @@ ROLE_MIEMBRO = _env_id("BND_MIEMBRO_ROLE_ID", 1509704233816031352)       # invit
 ROLE_OFFICER = _env_id("BND_OFFICER_ROLE_ID", 1574534547608182887)
 ROLE_RECLUTADOR = _env_id("BND_RECLUTADOR_ROLE_ID", 1574535290305912902)
 ROLE_WB_CALLER = _env_id("BND_WB_CALLER_ROLE_ID", 1512845515220320338)
+ROLE_WB_MANAGER = _env_id("BND_WB_MANAGER_ROLE_ID", 1509700396816535703)  # puede anotar / desanotar gente en el /wb
 
 SMOGG_PRIORITY_MINUTES = 5          # los primeros 5 min solo se anota gente de Smogg...
 SMOGG_PRIORITY_COUNT = 2            # ...o hasta que se anoten 2 de Smogg
@@ -970,6 +971,11 @@ class BoundersCog(commands.Cog):
     def _can_drive(self, member, run: bdb.Run) -> bool:
         return member.id == run.created_by
 
+    @staticmethod
+    def can_manage(member, run: bdb.Run) -> bool:
+        """Anotar / desanotar a otra gente: quien tiró el /wb, smogg-gm o el rol ROLE_WB_MANAGER."""
+        return member.id == run.created_by or bool(role_ids(member) & {ROLE_GM, ROLE_WB_MANAGER})
+
     async def on_start(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)
         if run is None:
@@ -1095,26 +1101,26 @@ class BoundersCog(commands.Cog):
         await self.delete_thread(run)
         await _say(interaction, "✖️ World Boss cancelado: no suma stats.")
 
-    @app_commands.command(name="wb-anotar", description="(Wb Caller) Anotar a alguien en el World Boss activo (pisa el slot si está ocupado)")
+    @app_commands.command(name="wb-anotar", description="(Quien tiró el /wb / smogg-gm) Anotar a alguien en el World Boss activo (pisa el slot)")
     @app_commands.describe(usuario="A quién anotar")
     async def wb_anotar(self, interaction: discord.Interaction, usuario: discord.Member):
-        if not self.is_caller(interaction.user):
-            return await _say(interaction, "❌ Solo Wb Caller o administradores.")
         run = await self.run(bdb.active_run, self.guild_id)
         if run is None:
             return await _say(interaction, "❌ No hay un World Boss activo.")
+        if not self.can_manage(interaction.user, run):
+            return await _say(interaction, f"❌ Solo quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}> pueden anotar o sacar a otras personas.")
         flow = SignupFlow(self, run.id, interaction.user.id, target_id=usuario.id)
         flow.ask_scout()
         await interaction.response.send_message(f"Anotando a {usuario.mention}: ¿tiene **scout**?", view=flow, ephemeral=True, allowed_mentions=NO_MENTIONS)
 
-    @app_commands.command(name="wb-desanotar", description="(Wb Caller) Sacar a alguien del World Boss activo")
+    @app_commands.command(name="wb-desanotar", description="(Quien tiró el /wb / smogg-gm) Sacar a alguien del World Boss activo")
     @app_commands.describe(usuario="A quién sacar")
     async def wb_desanotar(self, interaction: discord.Interaction, usuario: discord.Member):
-        if not self.is_caller(interaction.user):
-            return await _say(interaction, "❌ Solo Wb Caller o administradores.")
         run = await self.run(bdb.active_run, self.guild_id)
         if run is None:
             return await _say(interaction, "❌ No hay un World Boss activo.")
+        if not self.can_manage(interaction.user, run):
+            return await _say(interaction, f"❌ Solo quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}> pueden anotar o sacar a otras personas.")
         key = await self.run(bdb.remove_user, run.id, usuario.id)
         if key is None:
             return await _say(interaction, "ℹ️ No estaba anotado.")
@@ -1184,9 +1190,9 @@ class BoundersCog(commands.Cog):
         if cmd is None:
             return
         action, key = cmd
-        caller = self.is_caller(message.author)
+        caller = self.can_manage(message.author, run)
         if mentions and not caller:
-            return await self._reply(message, "❌ Solo un Wb Caller puede anotar o sacar a otras personas.")
+            return await self._reply(message, f"❌ Solo quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}> pueden anotar o sacar a otras personas.")
         if key and key.startswith("p:") and not any(f"p:{p.get('no')}" == key for p in run.positions):
             return await self._reply(message, f"❌ La posición {key[2:]} no existe. Elegí un número del 1 al {len(run.positions)}.")
         if action == "leave":
@@ -1221,7 +1227,7 @@ class BoundersCog(commands.Cog):
                     continue
                 done.append((uid, k))
                 if uid != author.id:
-                    await self._dm(uid, f"ℹ️ Un Wb Caller te sacó del World Boss (slot {slot_label(run, k)}).")
+                    await self._dm(uid, f"ℹ️ Te sacaron del World Boss (slot {slot_label(run, k)}).")
             if done:
                 await self.refresh_panel(run.id)
                 await self._ok(message, " ".join(f"Saqué a <@{u}> de **{_esc(slot_label(run, k))}**." for u, k in done))
@@ -1370,8 +1376,9 @@ class BoundersCog(commands.Cog):
                                        mention_author=False, allowed_mentions=NO_MENTIONS)
         _ok, number = parsed
         if number is not None:
-            if not self.is_caller(message.author):
-                return await message.reply("❌ `!cambio <slot>` es solo para Wb Caller.", mention_author=False, allowed_mentions=NO_MENTIONS)
+            if not self.can_manage(message.author, run):
+                return await message.reply(f"❌ `!cambio <slot>` es solo para quien tiró el /wb, <@&{ROLE_GM}> o <@&{ROLE_WB_MANAGER}>.",
+                                           mention_author=False, allowed_mentions=NO_MENTIONS)
             if not any(str(p.get("no")) == str(number) for p in run.positions):
                 return await message.reply("❌ Ese slot no existe.", mention_author=False, allowed_mentions=NO_MENTIONS)
             key = f"p:{number}"
@@ -1386,7 +1393,7 @@ class BoundersCog(commands.Cog):
             return await message.reply(f"❌ {exc}", mention_author=False, allowed_mentions=NO_MENTIONS)
         await self.refresh_panel(run.id)
         if prev and prev != message.author.id:
-            await self._dm(prev, f"ℹ️ Un Wb Caller liberó tu slot **{slot_label(run, key)}** en el World Boss.")
+            await self._dm(prev, f"ℹ️ Liberaron tu slot **{slot_label(run, key)}** en el World Boss.")
         ch = await self._get_channel(run.channel_id)
         if ch is not None:
             who = f" (se va <@{prev}>)" if prev else ""
