@@ -1171,6 +1171,14 @@ class KillboardCog(commands.Cog):
             emb.add_field(name="🛡️ Asistencia", value=f"**{s['attendance']:,}**".replace(",", ".") + " peleas", inline=True)
             emb.add_field(name="🎯 KDA", value=f"**{s['kda']:.2f}**", inline=True)
             emb.add_field(name="💥 Muertes en el primer engage", value=f"**{s['first5_pct']:.0f}%** · {s['first5']} de {s['attendance']} peleas", inline=False)
+            try:                                  # pelea ganada = la alianza terminó con más kills que muertes (/killboard resultados)
+                import statsweb
+                wr_text = statsweb.winrate_text(await self.run(statsweb.player_winrate, target.id, names))
+            except Exception:
+                traceback.print_exc()
+                wr_text = None
+            if wr_text:
+                emb.add_field(name="🏆 Winrate", value=wr_text, inline=False)
             emb.add_field(name="🚫 CTAs skipeadas", value=f"**{skips}**", inline=True)
             if looted:
                 emb.add_field(name="💰 Total looteado", value=looted_value, inline=True)

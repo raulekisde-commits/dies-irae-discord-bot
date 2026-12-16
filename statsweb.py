@@ -297,6 +297,40 @@ def _role_wr(by_cta: Dict[int, str], role: str, fights: Dict[str, dict]) -> List
     return list(_winrate(f for f in fights.values() if f["cta_id"] in ctas))
 
 
+def player_winrate(db_path: str, discord_id: int, names: List[str]) -> dict:
+    """Para /stats jugador: {"wins", "fights", "parties": [[party, veces, %, ganadas, peleas]], "roles": [[rol, ganadas, peleas]],
+    "bomb": [ganadas, peleas]} con las mismas reglas que la web."""
+    uid = int(discord_id)
+    conn = connect(db_path)
+    try:
+        fights = _fights(conn, {uid: list(names)}).get(uid, {})
+        parties = _party_detail(_parties(conn, [uid]).get(uid, {}), fights)
+        by_role = _role_ctas(conn, [uid]).get(uid, {})
+        roles = sorted(([r, *_role_wr(by_role, r, fights)] for r in set(by_role.values())), key=lambda x: (-x[2], x[0]))
+        bomb_ctas = {int(r["cta_id"]) for r in conn.execute("SELECT cta_id FROM cta_bombs WHERE user_id=?", (uid,))} \
+            if _has(conn, "cta_bombs") else set()
+    finally:
+        conn.close()
+    wins, n = _winrate(fights.values())
+    return {"wins": wins, "fights": n, "parties": parties, "roles": [r for r in roles if r[2]],
+            "bomb": list(_winrate(f for f in fights.values() if f["cta_id"] in bomb_ctas))}
+
+
+def winrate_text(wr: dict) -> Optional[str]:
+    """Texto para el embed de /stats jugador (None si no tiene peleas con resultado)."""
+    if not wr["fights"]:
+        return None
+    pct = lambda w, n: f"{round(100.0 * w / n)}%" if n else "—"
+    lines = [f"**{pct(wr['wins'], wr['fights'])}** · {wr['wins']} ganadas de {wr['fights']} peleas"]
+    if wr["parties"]:
+        lines.append("Party: " + " · ".join(f"P{p} {pc}% ({pct(w, f)})" for p, _n, pc, w, f in wr["parties"]))
+    if wr["roles"]:
+        lines.append("Rol: " + " · ".join(f"{r} {pct(w, f)} ({f})" for r, w, f in wr["roles"][:5]))
+    if wr["bomb"][1]:
+        lines.append(f"Como Bomb: {pct(*wr['bomb'])} ({wr['bomb'][1]})")
+    return "\n".join(lines)
+
+
 def _party_detail(by_cta: Dict[int, int], fights: Dict[str, dict]) -> List[list]:
     """[[party, veces, %, ganadas, peleas]] de la party 1 a la 4. El % es sobre todas las veces que se anotó en la compo."""
     total = len(by_cta)
