@@ -2922,6 +2922,66 @@ async def web_lista(interaction: discord.Interaction):
     await interaction.followup.send(text[:1990], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+# ---------- stats de jugadores en la web (statsweb.py · migración v26 de la web) ----------
+STATS_WEB_MINUTES = int(os.getenv("STATS_WEB_MINUTES", "60"))
+_stats_web_last_hash = {"h": None}
+
+
+async def stats_web_sync(force: bool = False) -> str:
+    """Manda a Supabase la foto de stats de toda la gente registrada que está en el servidor. Si nada cambió no manda nada."""
+    import statsweb
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        return "No encontré el servidor."
+    key = await _web_key()
+    if not key:
+        return "Falta la clave del bot para la web de Smogg (/clave-specs o SMOGG_SPECS_KEY)."
+    try:
+        import statscard as _sc
+        guild_of = _sc.member_guild
+    except Exception:
+        guild_of = lambda m: None
+    members = {m.id: {"name": m.display_name, "guild": guild_of(m), "role_ids": [r.id for r in m.roles]}
+               for m in guild.members if not m.bot}
+    payload = await asyncio.to_thread(statsweb.collect, DB_PATH, GUILD_ID, members)
+    if not payload["players"]:
+        return "No hay jugadores registrados en el servidor: no mando nada (la web no se vacía)."
+    h =statsweb.payload_hash(payload)
+    if not force and h == _stats_web_last_hash["h"]:
+        return "Sin cambios desde el último envío."
+    res = await asyncio.to_thread(statsweb.push, payload, key)
+    _stats_web_last_hash["h"] = h
+    return f"Enviados {len(payload['players'])} jugadores, {len(payload['warnings'])} warnings y {len(payload['ausencias'])} ausencias." + (
+        f" ({res.get('removed', 0)} borrados que ya no están)" if isinstance(res, dict) and res.get("removed") else "")
+
+
+@tasks.loop(minutes=STATS_WEB_MINUTES)
+async def stats_web_loop():
+    try:
+        print(f"[statsweb] {await stats_web_sync()}")
+    except Exception as exc:
+        print(f"[statsweb] no pude mandar las stats a la web: {exc!r}")
+
+
+@stats_web_loop.before_loop
+async def _stats_web_wait():
+    await bot.wait_until_ready()
+    await asyncio.sleep(120)                               # que el resto del arranque termine primero
+
+
+@web_group.command(name="stats", description="Mandar ya las stats de los jugadores a la web de Smogg")
+async def web_stats(interaction: discord.Interaction):
+    if not isinstance(interaction.user, discord.Member) or not is_staff_or_council(interaction.user):
+        return await respond_ephemeral(interaction, "❌ Solo Staff o Council.")
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        msg = await stats_web_sync(force=True)
+    except Exception as exc:
+        print(f"[statsweb] /web stats: {exc!r}")
+        return await interaction.followup.send(f"❌ No pude mandar las stats: {exc}", ephemeral=True)
+    await interaction.followup.send(f"✅ {msg}", ephemeral=True)
+
+
 class FocoSpecsModal(discord.ui.Modal, title="Cargar specs"):
     """Spec de UNA arma o armadura: todos los ítems de su línea de crafteo. Se guarda en el bot y en la web de Smogg y se manda la imagen."""
     def __init__(self, member: discord.abc.User, weapons: List[str], current: dict, channel=None):
@@ -6688,13 +6748,21 @@ async def cta_post_loot_file(run: dict, wait: Optional[float] = None) -> None:
     if out is None:
         return
     txt, note = out
-    channel = bot.get_channel(int(run["channel_id"]))
+    try:                                                   # stats: solo el total por personaje (el log no se guarda)
+        import statsweb
+        await asyncio.to_thread(statsweb.save_loot, DB_PATH, run_id, txt)
+    except Exception as exc:
+        print(f"[statsweb] CTA #{run_id}: no pude guardar el total de loot: {exc!r}")
+    # el log va al canal privado del combatlog (solo administración), no al canal de la CTA
+    channel_id = int(bs.get("combatlog_privado") or COMBATLOG_PRIVATE_CHANNEL_ID)
+    channel = bot.get_channel(channel_id)
     if channel is None:
         try:
-            channel = await bot.fetch_channel(int(run["channel_id"]))
+            channel = await bot.fetch_channel(channel_id)
         except Exception:
             return
-    await channel.send(note, file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"))
+    await channel.send(f"{note}\n🔗 {cta_run_title(run)}",
+                       file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"))
 
 
 _cta_loot_cache: dict = {}          # run_id -> (momento, respuesta de la web): evita rearmar la mezcla si varios aprietan el botón seguido
@@ -10050,6 +10118,10 @@ async def on_ready():
     if not timers_housekeeping.is_running():
         timers_housekeeping.start()
         print("✅ Timers housekeeping iniciado")
+
+    if not stats_web_loop.is_running():
+        stats_web_loop.start()
+        print("✅ Stats a la web iniciado")
 
     guild = bot.get_guild(GUILD_ID)
     if guild:
