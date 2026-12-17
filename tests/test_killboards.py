@@ -379,3 +379,35 @@ class AutowarnDMTests(KBBase):
         self.warn({})                                                             # se quitó durante la demora
         self.flush(added, [])
         self.assertEqual(self.dms, [])
+
+
+class GameInfoSourceTests(KBBase):
+    """Los killboards se bajan de la API oficial de Albion (como el analizador de la web) y AlbionBB queda de respaldo."""
+    def test_carga_desde_api_oficial_con_paginas(self):
+        many = [dict(EVENTS[0], EventId=i) for i in range(60)]          # 60 muertes = 2 páginas de 51
+
+        async def fake(url, params=None):
+            self.calls.append((url, params))
+            if "/events/battle/" in url:
+                return many[params["offset"]:params["offset"] + params["limit"]]
+            if "/api/gameinfo/battles/" in url:
+                return {"players": {"x": {"name": "Gus", "guildName": "Smogg"}}}
+            raise AssertionError("no debería usar AlbionBB: " + url)
+        self.cog.fetch_json = fake
+        i = self.load(self.stf, "1473088480")
+        self.assertIn("✅", i.text)
+        self.assertEqual(sum(1 for u, _ in self.calls if "/events/battle/" in u), 2)
+        self.assertEqual(kb.player_stats(self.db, ["gus"])["attendance"], 1)
+
+    def test_si_la_api_oficial_falla_usa_albionbb(self):
+        async def fake(url, params=None):
+            self.calls.append((url, params))
+            if "gameinfo" in url:
+                raise RuntimeError("HTTP 504")
+            if url.endswith("/battles/kills"):
+                return EVENTS
+            return {"players": [{"Name": "Gus", "GuildName": "Smogg"}]}
+        self.cog.fetch_json = fake
+        i = self.load(self.stf, "1473088480")
+        self.assertIn("✅", i.text)
+        self.assertTrue(any(u.endswith("/battles/kills") for u, _ in self.calls))
