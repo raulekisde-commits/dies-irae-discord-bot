@@ -5,6 +5,7 @@ Los eventos de este servidor NO pasan por los listeners del resto del bot (ver M
 Las stats de World Boss solo se muestran en el server main (killboards.py / economy.py leen bounders_db).
 """
 import asyncio
+import json
 import os
 import re
 import time
@@ -39,7 +40,9 @@ ROLE_RECLUTADOR = _env_id("BND_RECLUTADOR_ROLE_ID", 1574535290305912902)
 ROLE_WB_CALLER = _env_id("BND_WB_CALLER_ROLE_ID", 1512845515220320338)
 ROLE_WB_MANAGER = _env_id("BND_WB_MANAGER_ROLE_ID", 1509700396816535703)  # puede anotar / desanotar gente en el /wb
 
-SMOGG_PRIORITY_MINUTES = 5          # los primeros 5 min solo se anota gente de Smogg...
+SMOGG_PRIORITY_SECONDS = 120        # los primeros 2 min solo se anota (y escribe en el hilo) gente de Smogg...
+SMOGG_PRIORITY_LABEL = "2 min"
+WB_LOCK_KEY = "wb_thread_lock"     # permisos del canal guardados mientras el hilo es solo para Smogg
 SMOGG_PRIORITY_COUNT = 2            # ...o hasta que se anoten 2 de Smogg
 GRACE_HOURS = 24                    # aprobado a mano: 24 h sin chequeo de guild
 RETRY_HOURS = (1, 2)                # reintentos ante "no coincide": a la 1 h y 2 h después (3 h en total), después reclutadores
@@ -120,21 +123,25 @@ def sort_approved(rows: List[dict]) -> List[dict]:
 
 
 def smogg_only_now(run: bdb.Run, signups: List[bdb.Signup], now=None) -> bool:
-    """True mientras la party es solo para Smogg: primeros 5 min o hasta que se anoten 2 de Smogg."""
+    """True mientras la party es solo para Smogg: primeros 2 min o hasta que se anoten 2 de Smogg."""
     if run.status != "signup" or run.smogg_open:
         return False
     now = now or bdb.now_dt()
     created = bdb.parse(run.created_at)
-    if created is None or now >= created + timedelta(minutes=SMOGG_PRIORITY_MINUTES):
+    if created is None or now >= created + timedelta(seconds=SMOGG_PRIORITY_SECONDS):
         return False
     return bdb.smogg_count(signups) < SMOGG_PRIORITY_COUNT
 
 
 def can_bump(actor_roles: Set[int], actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int,
-             occupant_has_scout: bool = False, already_bumped: bool = False) -> bool:
-    """smogg-gm pisa cualquier slot. Con scout y mientras haya lugar de Scout (menos de 3 ocupados), se pisa a quien
-    no tenga scout y no sea smogg-gm ni Officer, y una sola vez por /wb."""
+             occupant_has_scout: bool = False, already_bumped: bool = False, slot_key: str = "") -> bool:
+    """smogg-gm pisa cualquier slot. Smogg pisa a quien no tenga scout en una posición que no sea la 1 (salvo smogg-gm
+    u Officer). Con scout y mientras haya lugar de Scout (menos de 3 ocupados), se pisa a quien no tenga scout y no sea
+    smogg-gm ni Officer, y una sola vez por /wb."""
     if ROLE_GM in actor_roles:
+        return True
+    if ROLE_SMOGG in actor_roles and slot_key.startswith("p:") and slot_key != "p:1" and not occupant_has_scout \
+            and not (occupant_roles & {ROLE_GM, ROLE_OFFICER}):
         return True
     if actor_has_scout and scouts_taken < bdb.SCOUT_LIMIT and not occupant_has_scout and not already_bumped:
         return not (occupant_roles & {ROLE_GM, ROLE_OFFICER})
@@ -147,7 +154,7 @@ def scouts_full(signups, user_id: int) -> bool:
 
 
 def bump_block(actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: int, occupant_has_scout: bool,
-               already_bumped: bool = False) -> str:
+               already_bumped: bool = False, actor_smogg: bool = False, slot_key: str = "") -> str:
     """Por qué no se puede pisar a quien ocupa el slot (para explicarlo en el hilo)."""
     if already_bumped and actor_has_scout and not occupant_has_scout:
         return "no podés pisarlo: con scout se pisa a una sola persona por World Boss y vos ya pisaste a alguien"
@@ -155,6 +162,8 @@ def bump_block(actor_has_scout: bool, occupant_roles: Set[int], scouts_taken: in
         return "tiene scout: solo un smogg-gm puede pisarlo"
     if occupant_roles & {ROLE_GM, ROLE_OFFICER}:
         return "es smogg-gm u Officer: no se lo puede pisar"
+    if actor_smogg and slot_key == "p:1":
+        return "está en la posición 1, que no se puede pisar"
     if not actor_has_scout:
         return "solo se pisa a alguien sin scout si vos tenés scout"
     return f"ya están ocupados los {bdb.SCOUT_LIMIT} lugares de Scout, así que no se puede pisar"
@@ -502,12 +511,12 @@ class BoundersCog(commands.Cog):
         self.bot.add_view(WBPanelView(self))
         self.bot.add_view(RegisterPanelView(self))
         self.bot.add_view(ReviewView(self))
-        for loop in (self.worker_loop, self.hourly_loop, self.ping_loop, self.pending_loop):
+        for loop in (self.worker_loop, self.hourly_loop, self.ping_loop, self.pending_loop, self.wb_lock_loop):
             if not loop.is_running():
                 loop.start()
 
     async def cog_unload(self):
-        for loop in (self.worker_loop, self.hourly_loop, self.ping_loop, self.pending_loop):
+        for loop in (self.worker_loop, self.hourly_loop, self.ping_loop, self.pending_loop, self.wb_lock_loop):
             loop.cancel()
 
     # ---------- utilidades ----------
@@ -753,8 +762,67 @@ class BoundersCog(commands.Cog):
             traceback.print_exc()
         await self.run(bdb.set_run_messages, run_id, msg.id, thread_id)
         if thread_id:
+            await self.lock_thread_writes(ch)
             await self.ask_scout_after(await self.run(bdb.get_run, run_id), creator.id)
         return f"✅ World Boss publicado en {ch.mention}." + (f" Basilisk en el slot **{basilisk_pos}**." if basilisk_pos else "")
+
+    # ---------- hilo solo para Smogg los primeros minutos ----------
+    async def lock_thread_writes(self, ch):
+        """Mientras la party es solo para Smogg, el rol miembro no puede escribir en los hilos del canal y Smogg sí.
+        Se guardan los valores previos para volver a dejarlos igual."""
+        if await self.run(bdb.get_setting, WB_LOCK_KEY):
+            return
+        saved = {}
+        try:
+            for rid, value in ((ROLE_MIEMBRO, False), (ROLE_SMOGG, True)):
+                role = ch.guild.get_role(rid)
+                if role is None:
+                    continue
+                ow = ch.overwrites_for(role)
+                saved[str(rid)] = ow.send_messages_in_threads
+                ow.send_messages_in_threads = value
+                await ch.set_permissions(role, overwrite=ow, reason="/wb: hilo solo para Smogg los primeros minutos")
+        except Exception:
+            traceback.print_exc()
+        if saved:
+            await self.run(bdb.set_setting, WB_LOCK_KEY, json.dumps({"channel": ch.id, "roles": saved}))
+
+    async def unlock_thread_writes(self, raw: str):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = {}
+        ch = await self._get_channel(data.get("channel"))
+        if ch is not None:
+            for rid, value in (data.get("roles") or {}).items():
+                role = ch.guild.get_role(int(rid))
+                if role is None:
+                    continue
+                ow = ch.overwrites_for(role)
+                ow.send_messages_in_threads = value
+                try:
+                    await ch.set_permissions(role, overwrite=None if ow.is_empty() else ow, reason="/wb: hilo abierto a todos")
+                except Exception:
+                    traceback.print_exc()
+        await self.run(bdb.set_setting, WB_LOCK_KEY, None)
+
+    @tasks.loop(seconds=5)
+    async def wb_lock_loop(self):
+        """Devuelve los permisos del hilo cuando termina la prioridad de Smogg (tiempo, 2 de Smogg, «Abrir a todos» o fin del /wb)."""
+        try:
+            raw = await self.run(bdb.get_setting, WB_LOCK_KEY)
+            if not raw:
+                return
+            run = await self.run(bdb.active_run, self.guild_id)
+            if run is not None and smogg_only_now(run, await self.run(bdb.active_signups, run.id)):
+                return
+            await self.unlock_thread_writes(raw)
+        except Exception:
+            traceback.print_exc()
+
+    @wb_lock_loop.before_loop
+    async def _before_wb_lock(self):
+        await self.bot.wait_until_ready()
 
     async def panel_embed(self, run: bdb.Run) -> discord.Embed:
         signups = await self.run(bdb.active_signups, run.id)
@@ -779,7 +847,7 @@ class BoundersCog(commands.Cog):
         desc = [state]
         if run.status == "signup" and smogg_only_now(run, signups):
             created = bdb.parse(run.created_at)
-            desc.append(f"⏳ Solo Smogg hasta <t:{int((created + timedelta(minutes=SMOGG_PRIORITY_MINUTES)).timestamp())}:t> "
+            desc.append(f"⏳ Solo Smogg hasta <t:{int((created + timedelta(seconds=SMOGG_PRIORITY_SECONDS)).timestamp())}:t> "
                         f"o hasta que se anoten {SMOGG_PRIORITY_COUNT} de Smogg.")
         if run.started_at:
             desc.append(f"▶️ Empezó <t:{int(bdb.parse(run.started_at).timestamp())}:t>"
@@ -849,7 +917,7 @@ class BoundersCog(commands.Cog):
             opts = [(slot_label(run, k), k, "Slot liberado por cambio") for k in vac if not (k.startswith("scout:") and not has_scout)]
             return opts or "❌ La inscripción está cerrada y no hay slots liberados con !cambio."
         if not caller_assign and smogg_only_now(run, signups) and ROLE_SMOGG not in troles:
-            return f"⏳ Los primeros {SMOGG_PRIORITY_MINUTES} minutos la party es solo para gente de Smogg (o hasta que se anoten {SMOGG_PRIORITY_COUNT})."
+            return f"⏳ Los primeros {SMOGG_PRIORITY_LABEL} la party es solo para gente de Smogg (o hasta que se anoten {SMOGG_PRIORITY_COUNT})."
         by_slot = {s.slot_key: s for s in signups}
         scouts_taken = sum(1 for s in signups if s.slot_key.startswith("scout:"))
         aroles = role_ids(actor)
@@ -864,7 +932,7 @@ class BoundersCog(commands.Cog):
                 out.append((slot_label(run, key), key, "Libre"))
             elif s.user_id != target_id:
                 occ = await self._member(self.guild, s.user_id)
-                if caller_assign or can_bump(aroles, has_scout, role_ids(occ), scouts_taken, s.has_scout, bumped):
+                if caller_assign or can_bump(aroles, has_scout, role_ids(occ), scouts_taken, s.has_scout, bumped, key):
                     name = getattr(occ, "display_name", str(s.user_id))
                     out.append((slot_label(run, key), f"{key}|{s.user_id}", f"Ocupado por {name}: lo pisás"))
         if has_scout and scouts_taken < bdb.SCOUT_LIMIT:
@@ -917,7 +985,7 @@ class BoundersCog(commands.Cog):
             scouts_taken = sum(1 for s in signups if s.slot_key.startswith("scout:"))
             occ_scout = any(s.user_id == replace_user and s.has_scout for s in signups)
             bumped = await self.run(bdb.has_bumped, run_id, target_id)
-            if not can_bump(role_ids(actor), has_scout, role_ids(occ), scouts_taken, occ_scout, bumped):
+            if not can_bump(role_ids(actor), has_scout, role_ids(occ), scouts_taken, occ_scout, bumped, slot_key):
                 return "❌ Ya no podés pisar ese slot." + (" Con scout se pisa a una sola persona por World Boss." if bumped else "")
         try:
             key, replaced = await self.run(bdb.take_slot, run_id, target_id, slot_key, chosen_option=option, has_scout=has_scout,
@@ -1294,7 +1362,7 @@ class BoundersCog(commands.Cog):
                 return await self._reply(message, "🔒 La party ya arrancó: la inscripción está cerrada. Solo se puede entrar en un slot "
                                                   "liberado con `!cambio`.", 20)
         elif not by_caller and smogg_only_now(run, signups) and ROLE_SMOGG not in troles:
-            return await self._reply(message, f"⏳ Los primeros {SMOGG_PRIORITY_MINUTES} minutos la party es solo para gente de Smogg "
+            return await self._reply(message, f"⏳ Los primeros {SMOGG_PRIORITY_LABEL} la party es solo para gente de Smogg "
                                               f"(o hasta que se anoten {SMOGG_PRIORITY_COUNT}). Probá en un rato.", 20)
         if mine is not None and mine.slot_key == key:
             return await self._reply(message, f"ℹ️ Ya estás anotado en **{_esc(slot_label(run, key))}**.")
@@ -1352,8 +1420,9 @@ class BoundersCog(commands.Cog):
                     occ_roles = role_ids(await self._member(self.guild, occ.user_id))
                     scout = has_scout and not scouts_full(signups, target.id)
                     bumped = await self.run(bdb.has_bumped, run_id, target.id)
-                    if not can_bump(role_ids(actor), scout, occ_roles, scouts_taken, occ.has_scout, bumped):
-                        why = bump_block(scout, occ_roles, scouts_taken, occ.has_scout, bumped)
+                    aroles = role_ids(actor)
+                    if not can_bump(aroles, scout, occ_roles, scouts_taken, occ.has_scout, bumped, key):
+                        why = bump_block(scout, occ_roles, scouts_taken, occ.has_scout, bumped, ROLE_SMOGG in aroles, key)
                         if scout != has_scout:
                             why += f" (ya hay {bdb.SCOUT_LIMIT} anotados con scout, así que contás sin scout)"
                         return await show(f"❌ **{_esc(slot_label(run, key))}** la tiene <@{occ.user_id}>, que {why}. Elegí otra posición.")

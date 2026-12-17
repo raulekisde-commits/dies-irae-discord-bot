@@ -61,6 +61,12 @@ class ReglasTests(unittest.TestCase):
         self.assertFalse(bnd.can_bump(set(), True, set(), 0, occupant_has_scout=True))     # con scout no lo pisa otro con scout...
         self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, set(), 3, occupant_has_scout=True))  # ...salvo smogg-gm
         self.assertFalse(bnd.can_bump(set(), True, set(), 0, already_bumped=True))          # con scout se pisa una sola vez
+        S = {bnd.ROLE_SMOGG}
+        self.assertTrue(bnd.can_bump(S, False, set(), 3, slot_key="p:2"))                    # Smogg pisa sin scout propio...
+        self.assertFalse(bnd.can_bump(S, False, set(), 0, slot_key="p:1"))                   # ...salvo la posición 1
+        self.assertFalse(bnd.can_bump(S, False, set(), 0, occupant_has_scout=True, slot_key="p:2"))  # ...o si tiene scout
+        self.assertFalse(bnd.can_bump(S, False, {bnd.ROLE_OFFICER}, 0, slot_key="p:2"))
+        self.assertIn("posición 1", bnd.bump_block(False, set(), 0, False, actor_smogg=True, slot_key="p:1"))
         self.assertTrue(bnd.can_bump({bnd.ROLE_GM}, False, set(), 0, already_bumped=True))
 
     def test_parse_thread_cmd(self):
@@ -99,7 +105,8 @@ class WBTests(Base):
         bdb.take_slot(self.db, rid, 100, "p:1", is_smogg=True)
         bdb.take_slot(self.db, rid, 101, "p:2", is_smogg=True)
         self.assertFalse(bnd.smogg_only_now(run, bdb.active_signups(self.db, rid)))      # ya se anotaron 2 de Smogg
-        self.assertFalse(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(minutes=6)))
+        self.assertFalse(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(seconds=121)))
+        self.assertTrue(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(seconds=110)))
 
     def test_sacar_prioridad_smogg(self):
         rid = bdb.create_run(self.db, G, 10, 1, "WB", POS, None)
