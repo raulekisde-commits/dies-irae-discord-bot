@@ -761,10 +761,52 @@ class BoundersCog(commands.Cog):
         except Exception:
             traceback.print_exc()
         await self.run(bdb.set_run_messages, run_id, msg.id, thread_id)
+        self.wbweb_request_push(run_id)
         if thread_id:
             await self.lock_thread_writes(ch)
             await self.ask_scout_after(await self.run(bdb.get_run, run_id), creator.id)
         return f"✅ World Boss publicado en {ch.mention}." + (f" Basilisk en el slot **{basilisk_pos}**." if basilisk_pos else "")
+
+    # ---------- /wb en la web de Smogg (para el recolector de loot; wbweb.py, migración v25 de la web) ----------
+    WBWEB_RETRY = 90.0                                                    # si Supabase falla, se reintenta una vez más tarde
+    _wbweb_warned = False
+
+    def wbweb_request_push(self, run_id: int, delay: float = 0.0):
+        """Pide mandar el /wb a la web. Nunca frena ni rompe el /wb en Discord (se manda en segundo plano)."""
+        try:
+            task = asyncio.create_task(self._wbweb_worker(run_id, delay))
+            self._wbweb_tasks = getattr(self, "_wbweb_tasks", set())
+            self._wbweb_tasks.add(task)
+            task.add_done_callback(self._wbweb_tasks.discard)
+        except RuntimeError:                                              # sin loop de asyncio (pruebas)
+            pass
+
+    async def _wbweb_worker(self, run_id: int, delay: float):
+        import ctaweb
+        import wbweb
+        for attempt in (1, 2):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                key = await asyncio.to_thread(ctaweb.bot_key, self.db_path)
+                if not key:
+                    if not self._wbweb_warned:
+                        self._wbweb_warned = True
+                        print("[wbweb] sin clave del bot (/clave-specs o SMOGG_SPECS_KEY): el /wb no se manda a la web (el recolector no lo ve)")
+                    return
+                run = await self.run(bdb.get_run, run_id)                 # siempre el estado más nuevo
+                if run is None or run.guild_id != self.guild_id:
+                    return                                                # solo el /wb de Bounders
+                guild = self.guild
+                member = guild.get_member(run.created_by) if guild is not None else None
+                link = await self.run(bdb.get_link, run.created_by)
+                payload = wbweb.build_payload(run, self.guild_id, member.display_name if member is not None else None,
+                                              link.char_name if link is not None else None)
+                await asyncio.to_thread(wbweb.push, payload, key)
+                return
+            except Exception as exc:
+                print(f"[wbweb] /wb #{run_id}: no pude mandarlo a la web (intento {attempt}): {exc!r}")
+                delay = self.WBWEB_RETRY
 
     # ---------- hilo solo para Smogg los primeros minutos ----------
     async def lock_thread_writes(self, ch):
@@ -873,6 +915,8 @@ class BoundersCog(commands.Cog):
 
     async def refresh_panel(self, run_id: int):
         run = await self.run(bdb.get_run, run_id)
+        if run is not None:
+            self.wbweb_request_push(run.id)                                 # copia para el recolector de loot (no frena el panel)
         if run is None or not run.message_id:
             return
         ch = await self._get_channel(run.channel_id)
