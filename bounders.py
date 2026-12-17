@@ -121,7 +121,7 @@ def sort_approved(rows: List[dict]) -> List[dict]:
 
 def smogg_only_now(run: bdb.Run, signups: List[bdb.Signup], now=None) -> bool:
     """True mientras la party es solo para Smogg: primeros 5 min o hasta que se anoten 2 de Smogg."""
-    if run.status != "signup":
+    if run.status != "signup" or run.smogg_open:
         return False
     now = now or bdb.now_dt()
     created = bdb.parse(run.created_at)
@@ -250,6 +250,10 @@ class WBPanelView(discord.ui.View):
     @discord.ui.button(label="Empezar", style=discord.ButtonStyle.primary, custom_id="wb:start", emoji="▶️")
     async def start(self, interaction: discord.Interaction, button):
         await self.cog.on_start(interaction)
+
+    @discord.ui.button(label="Abrir a todos", style=discord.ButtonStyle.secondary, custom_id="wb:open", emoji="🔓")
+    async def open_all(self, interaction: discord.Interaction, button):
+        await self.cog.on_open_smogg(interaction)
 
     @discord.ui.button(label="Finalizar", style=discord.ButtonStyle.danger, custom_id="wb:end", emoji="🏁")
     async def end(self, interaction: discord.Interaction, button):
@@ -989,6 +993,20 @@ class BoundersCog(commands.Cog):
         n = len(await self.run(bdb.active_signups, run.id))
         await self.thread_say(run, f"▶️ **Inscripción finalizada.** Arranca el contador con {n} anotados. "
                                    f"Para dejar tu lugar: `!cambio`.")
+
+    async def on_open_smogg(self, interaction: discord.Interaction):
+        run = await self._run_from(interaction)
+        if run is None:
+            return
+        if not self._can_drive(interaction.user, run):
+            return await _say(interaction, "❌ Solo quien tiró el /wb puede sacar la prioridad de Smogg.")
+        if not smogg_only_now(run, await self.run(bdb.active_signups, run.id)):
+            return await _say(interaction, "ℹ️ La inscripción ya está abierta a todos.")
+        if not await self.run(bdb.open_smogg, run.id):
+            return await _say(interaction, "ℹ️ La inscripción ya está abierta a todos.")
+        await interaction.response.defer()
+        await self.refresh_panel(run.id)
+        await self.thread_say(run, "🔓 **Inscripción abierta a todos** (se sacó la prioridad de Smogg).")
 
     async def on_end(self, interaction: discord.Interaction):
         run = await self._run_from(interaction)

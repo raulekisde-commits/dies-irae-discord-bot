@@ -101,6 +101,13 @@ class WBTests(Base):
         self.assertFalse(bnd.smogg_only_now(run, bdb.active_signups(self.db, rid)))      # ya se anotaron 2 de Smogg
         self.assertFalse(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(minutes=6)))
 
+    def test_sacar_prioridad_smogg(self):
+        rid = bdb.create_run(self.db, G, 10, 1, "WB", POS, None)
+        self.assertTrue(bnd.smogg_only_now(bdb.get_run(self.db, rid), []))
+        self.assertTrue(bdb.open_smogg(self.db, rid))
+        self.assertFalse(bdb.open_smogg(self.db, rid))                                   # ya estaba abierto
+        self.assertFalse(bnd.smogg_only_now(bdb.get_run(self.db, rid), []))
+
     def test_slots_scout_bg_y_pisar(self):
         rid = self.run_()
         bdb.take_slot(self.db, rid, 100, "p:1")

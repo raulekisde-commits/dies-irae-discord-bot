@@ -94,7 +94,8 @@ CREATE TABLE IF NOT EXISTS wb_runs (
     status        TEXT NOT NULL DEFAULT 'signup',         -- signup | running | closed | cancelled
     created_at    TEXT NOT NULL,
     started_at    TEXT,
-    ended_at      TEXT
+    ended_at      TEXT,
+    smogg_open    INTEGER NOT NULL DEFAULT 0              -- 1 = quien tiró el /wb sacó la prioridad Smogg
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wb_runs_active ON wb_runs(guild_id) WHERE status IN ('signup', 'running');
 CREATE TABLE IF NOT EXISTS wb_signups (
@@ -151,6 +152,10 @@ def init_schema(db_path: str) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(wb_runs)")}
+        if "smogg_open" not in cols:                                  # bases creadas antes de la columna
+            conn.execute("ALTER TABLE wb_runs ADD COLUMN smogg_open INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
     finally:
         conn.close()
 
@@ -572,13 +577,14 @@ class Run:
     started_at: Optional[str]
     ended_at: Optional[str]
     comp_id: Optional[int] = None
+    smogg_open: bool = False
 
 
 def _run(r) -> Run:
     snap = json.loads(r["snapshot_json"] or "{}")
     return Run(int(r["id"]), int(r["guild_id"]), int(r["channel_id"]), r["message_id"], r["thread_id"], int(r["created_by"]), r["comp_name"],
                list(snap.get("positions") or []), r["basilisk_pos"], r["status"], r["created_at"], r["started_at"], r["ended_at"],
-               snap.get("comp_id"))
+               snap.get("comp_id"), bool(r["smogg_open"]))
 
 
 @dataclass
@@ -904,6 +910,17 @@ def start_run(db_path: str, run_id: int, now: Optional[datetime] = None) -> bool
             if n:
                 conn.execute("UPDATE wb_signups SET joined_at=? WHERE run_id=? AND left_at IS NULL", (now_s, run_id))
         return n > 0
+    finally:
+        conn.close()
+
+
+def open_smogg(db_path: str, run_id: int) -> bool:
+    """Saca la prioridad Smogg de un /wb en inscripción. False si no estaba en inscripción o ya estaba abierto."""
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            return conn.execute("UPDATE wb_runs SET smogg_open=1 WHERE id=? AND status='signup' AND smogg_open=0",
+                                (run_id,)).rowcount > 0
     finally:
         conn.close()
 
