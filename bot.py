@@ -6764,41 +6764,29 @@ async def cta_post_loot_file(run: dict, wait: Optional[float] = None) -> None:
             channel = await bot.fetch_channel(channel_id)
         except Exception:
             return
-    await channel.send(f"{note}\n🔗 {cta_run_title(run)}",
+    split_line = await cta_split_link_line(run_id)
+    await channel.send(f"{note}\n🔗 {cta_run_title(run)}" + (f"\n{split_line}" if split_line else ""),
                        file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"))
 
 
-_cta_loot_cache: dict = {}          # run_id -> (momento, respuesta de la web): evita rearmar la mezcla si varios aprietan el botón seguido
-CTA_LOOT_BUTTON_CACHE_SECONDS = 30
-
-
-async def cta_send_loot_log(interaction: discord.Interaction, run_id: Optional[int]):
-    """Botón «Descargar log completo» del mensaje de la CTA: pide a la web el loot mezclado (bot_cta_loot_get) y lo manda como
-    loot-cta-<id>.txt solo a quien apretó (mensaje efímero). Sirve durante y después de la CTA."""
-    import ctaweb
-    run = cta_run_get(run_id) if run_id else None
-    if not run:
-        return await interaction.response.send_message("No encontré esta CTA.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    key = await asyncio.to_thread(ctaweb.bot_key, DB_PATH)
-    if not key:
-        return await interaction.followup.send("El bot no tiene la clave de la web de Smogg, así que no puedo pedir el log. Avisá a staff.", ephemeral=True)
-    now = time.monotonic()
-    cached = _cta_loot_cache.get(int(run_id))
-    if cached and now - cached[0] < CTA_LOOT_BUTTON_CACHE_SECONDS:
-        res = cached[1]
-    else:
-        try:
-            res = await asyncio.to_thread(ctaweb.fetch_loot, int(run["guild_id"]), int(run_id), key)
-        except Exception as exc:
-            print(f"[ctaweb] CTA #{run_id}: no pude pedir el loot a la web (botón): {exc!r}")
-            return await interaction.followup.send("No pude pedirle el log a la web ahora. Probá de nuevo en un minuto.", ephemeral=True)
-        _cta_loot_cache[int(run_id)] = (now, res)
-    out = ctaweb.loot_summary(res, int(run_id))
-    if out is None:
-        return await interaction.followup.send("Todavía no hay loot subido para esta CTA. Los recolectores lo mandan mientras la CTA está en curso.", ephemeral=True)
-    txt, note = out
-    await interaction.followup.send(note, file=discord.File(io.BytesIO(txt.encode("utf-8")), filename=f"loot-cta-{run_id}.txt"), ephemeral=True)
+async def cta_split_link_line(run_id: int) -> str:
+    """Línea «📊 Split: <link>» si la CTA ya tiene split armado; vacío si no hay."""
+    row = db_fetchall("SELECT guild_id, split_state FROM cta_runs WHERE id=?", (run_id,))
+    if not row or (row[0]["split_state"] or 0) <= 0:
+        return ""
+    import splits_db as _sdb
+    try:
+        s = await asyncio.to_thread(_sdb.get_split, DB_PATH, int(row[0]["split_state"]))
+    except Exception as exc:
+        print(f"CTA #{run_id}: no pude leer el split para el log de loot: {exc!r}")
+        return ""
+    if s is None:
+        return ""
+    if s.channel_id and s.message_id:
+        return f"📊 Split: https://discord.com/channels/{row[0]['guild_id']}/{s.channel_id}/{s.message_id}"
+    if s.thread_id:
+        return f"📊 Split: https://discord.com/channels/{row[0]['guild_id']}/{s.thread_id}"
+    return ""
 
 
 def cta_spawn(coro):
@@ -7798,9 +7786,6 @@ class CTAPanelView(discord.ui.View):
             where = discord.ui.Button(label="¿Estoy anotado?", emoji="📌", style=discord.ButtonStyle.secondary, custom_id=f"cta:mysignup:{run_id}")
             where.callback = self.mysignup_callback
             self.add_item(where)
-            lootb = discord.ui.Button(label="Descargar log completo", emoji="📦", style=discord.ButtonStyle.secondary, custom_id=f"cta:lootlog:{run_id}")
-            lootb.callback = self.lootlog_callback
-            self.add_item(lootb)
         if run_id is not None and not final:
             word = "Contenido" if cta_is_content(int(run_id)) else "CTA"
             fin = discord.ui.Button(label=f"{word} terminado", emoji="🏁", style=discord.ButtonStyle.success, custom_id=f"cta:finish:{run_id}")
@@ -7845,9 +7830,6 @@ class CTAPanelView(discord.ui.View):
 
     async def mysignup_callback(self, interaction: discord.Interaction):
         await cta_show_my_signup(interaction, self.run_id)
-
-    async def lootlog_callback(self, interaction: discord.Interaction):
-        await cta_send_loot_log(interaction, self.run_id)
 
     async def finish_callback(self, interaction: discord.Interaction):
         await cta_ask_final(interaction, self.run_id, "finished")
@@ -9669,27 +9651,6 @@ async def cta_remind_unclosed():
 @cta_housekeeping.before_loop
 async def before_cta_housekeeping():
     await bot.wait_until_ready()
-
-
-@bot.event
-async def on_member_update(before: discord.Member, after: discord.Member):
-    # Si pierde un rol exigido por una posición ya ocupada, avisar al organizador; no expulsarlo automáticamente.
-    if before.roles == after.roles or not after.guild:
-        return
-    rows = db_fetchall("SELECT s.cta_id, s.slot_key, r.created_by, r.channel_id, r.thread_id, r.snapshot_json FROM cta_signups s JOIN cta_runs r ON r.id=s.cta_id WHERE s.user_id=? AND r.guild_id=? AND r.status='open'", (after.id, after.guild.id))
-    for row in rows:
-        try:
-            snapshot = json.loads(row["snapshot_json"])
-            slot = next((x for x in snapshot["slots"] if cta_slot_key(x) == row["slot_key"]), None)
-            if not slot or not cta_access_error(after, slot, after.guild, int(row["cta_id"])):
-                continue
-            target = after.guild.get_channel(int(row["thread_id"])) if row["thread_id"] else None
-            if target is None:
-                target = after.guild.get_channel(int(row["channel_id"]))
-            if target:
-                await target.send(f"<@{row['created_by']}> ⚠️ {after.mention} ya no cumple los roles que pide la posición **{cta_number_of_slot_key(snapshot['slots'], row['slot_key'])} ({slot['role_name']}, Party {slot['party_no']})** de la CTA #{row['cta_id']}. Su plaza no se modificó.", allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
-        except Exception as exc:
-            print(f"Error verificando cambio de roles para CTA #{row['cta_id']}: {exc}")
 
 
 def chunk_lines(lines: list, limit: int = 1900) -> list:
