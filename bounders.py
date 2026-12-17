@@ -39,7 +39,8 @@ ROLE_RECLUTADOR = _env_id("BND_RECLUTADOR_ROLE_ID", 1574535290305912902)
 ROLE_WB_CALLER = _env_id("BND_WB_CALLER_ROLE_ID", 1512845515220320338)
 ROLE_WB_MANAGER = _env_id("BND_WB_MANAGER_ROLE_ID", 1509700396816535703)  # puede anotar / desanotar gente en el /wb
 
-SMOGG_PRIORITY_MINUTES = 5          # los primeros 5 min solo se anota gente de Smogg...
+SMOGG_PRIORITY_SECONDS = 90         # el primer 1 min 30 s solo se anota gente de Smogg...
+SMOGG_PRIORITY_LABEL = "1 min 30 s"
 SMOGG_PRIORITY_COUNT = 2            # ...o hasta que se anoten 2 de Smogg
 GRACE_HOURS = 24                    # aprobado a mano: 24 h sin chequeo de guild
 RETRY_HOURS = (1, 2)                # reintentos ante "no coincide": a la 1 h y 2 h después (3 h en total), después reclutadores
@@ -120,12 +121,12 @@ def sort_approved(rows: List[dict]) -> List[dict]:
 
 
 def smogg_only_now(run: bdb.Run, signups: List[bdb.Signup], now=None) -> bool:
-    """True mientras la party es solo para Smogg: primeros 5 min o hasta que se anoten 2 de Smogg."""
+    """True mientras la party es solo para Smogg: primer 1 min 30 s o hasta que se anoten 2 de Smogg."""
     if run.status != "signup" or run.smogg_open:
         return False
     now = now or bdb.now_dt()
     created = bdb.parse(run.created_at)
-    if created is None or now >= created + timedelta(minutes=SMOGG_PRIORITY_MINUTES):
+    if created is None or now >= created + timedelta(seconds=SMOGG_PRIORITY_SECONDS):
         return False
     return bdb.smogg_count(signups) < SMOGG_PRIORITY_COUNT
 
@@ -779,7 +780,7 @@ class BoundersCog(commands.Cog):
         desc = [state]
         if run.status == "signup" and smogg_only_now(run, signups):
             created = bdb.parse(run.created_at)
-            desc.append(f"⏳ Solo Smogg hasta <t:{int((created + timedelta(minutes=SMOGG_PRIORITY_MINUTES)).timestamp())}:t> "
+            desc.append(f"⏳ Solo Smogg hasta <t:{int((created + timedelta(seconds=SMOGG_PRIORITY_SECONDS)).timestamp())}:t> "
                         f"o hasta que se anoten {SMOGG_PRIORITY_COUNT} de Smogg.")
         if run.started_at:
             desc.append(f"▶️ Empezó <t:{int(bdb.parse(run.started_at).timestamp())}:t>"
@@ -849,7 +850,7 @@ class BoundersCog(commands.Cog):
             opts = [(slot_label(run, k), k, "Slot liberado por cambio") for k in vac if not (k.startswith("scout:") and not has_scout)]
             return opts or "❌ La inscripción está cerrada y no hay slots liberados con !cambio."
         if not caller_assign and smogg_only_now(run, signups) and ROLE_SMOGG not in troles:
-            return f"⏳ Los primeros {SMOGG_PRIORITY_MINUTES} minutos la party es solo para gente de Smogg (o hasta que se anoten {SMOGG_PRIORITY_COUNT})."
+            return f"⏳ El primer {SMOGG_PRIORITY_LABEL} la party es solo para gente de Smogg (o hasta que se anoten {SMOGG_PRIORITY_COUNT})."
         by_slot = {s.slot_key: s for s in signups}
         scouts_taken = sum(1 for s in signups if s.slot_key.startswith("scout:"))
         aroles = role_ids(actor)
@@ -1294,7 +1295,7 @@ class BoundersCog(commands.Cog):
                 return await self._reply(message, "🔒 La party ya arrancó: la inscripción está cerrada. Solo se puede entrar en un slot "
                                                   "liberado con `!cambio`.", 20)
         elif not by_caller and smogg_only_now(run, signups) and ROLE_SMOGG not in troles:
-            return await self._reply(message, f"⏳ Los primeros {SMOGG_PRIORITY_MINUTES} minutos la party es solo para gente de Smogg "
+            return await self._reply(message, f"⏳ El primer {SMOGG_PRIORITY_LABEL} la party es solo para gente de Smogg "
                                               f"(o hasta que se anoten {SMOGG_PRIORITY_COUNT}). Probá en un rato.", 20)
         if mine is not None and mine.slot_key == key:
             return await self._reply(message, f"ℹ️ Ya estás anotado en **{_esc(slot_label(run, key))}**.")

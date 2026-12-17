@@ -99,7 +99,8 @@ class WBTests(Base):
         bdb.take_slot(self.db, rid, 100, "p:1", is_smogg=True)
         bdb.take_slot(self.db, rid, 101, "p:2", is_smogg=True)
         self.assertFalse(bnd.smogg_only_now(run, bdb.active_signups(self.db, rid)))      # ya se anotaron 2 de Smogg
-        self.assertFalse(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(minutes=6)))
+        self.assertFalse(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(seconds=91)))
+        self.assertTrue(bnd.smogg_only_now(run, [], now=bdb.parse(run.created_at) + timedelta(seconds=80)))
 
     def test_sacar_prioridad_smogg(self):
         rid = bdb.create_run(self.db, G, 10, 1, "WB", POS, None)
