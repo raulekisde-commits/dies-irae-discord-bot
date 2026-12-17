@@ -36,6 +36,9 @@ KB_GUILDS = (GUILD_NAME,) + tuple(x.split(":", 1)[0].strip() for x in os.getenv(
 GUILD_LABEL = "/".join(KB_GUILDS)
 REGION = os.getenv("ALBIONBB_REGION", "eu")
 BASE_URL = f"https://api.albionbb.com/{REGION}"
+# API oficial de Albion (la misma que usa el analizador de killboard de la web): primero se prueba acá y, si falla, AlbionBB.
+GAMEINFO_BASE = os.getenv("KB_GAMEINFO_BASE", "https://gameinfo.albiononline.com").rstrip("/")   # Smogg/Smogged están en Américas
+GI_PAGE, GI_MAX_PAGES = 51, 40                           # 51 = máximo por pedido de la API; 40 páginas ≈ 2000 muertes
 RESULTS_BATCH = 150                                     # killboards viejos por uso de /killboard resultados
 from permisos import STAFF_ROLE_ID
 from permisos import CALLER_ROLE_ID
@@ -353,13 +356,46 @@ class KillboardCog(commands.Cog):
                 raise RuntimeError(f"HTTP {resp.status}")
             return await resp.json(content_type=None)
 
-    async def fetch_battle(self, battle_id: str) -> dict:
+    async def _gameinfo_events(self, battle_id: str) -> list:
+        """Todas las muertes de la batalla desde la API oficial (events/battle/<id>, de a 51)."""
+        out = []
+        for page in range(GI_MAX_PAGES):
+            part = await self.fetch_json(f"{GAMEINFO_BASE}/api/gameinfo/events/battle/{battle_id}",
+                                         {"offset": page * GI_PAGE, "limit": GI_PAGE})
+            if not isinstance(part, list):
+                raise RuntimeError("la API de Albion no devolvió una lista de eventos")
+            out += [e for e in part if isinstance(e, dict)]
+            if len(part) < GI_PAGE:
+                break
+        if not out:
+            raise RuntimeError("la API de Albion no tiene eventos de esa batalla")
+        return out
+
+    async def fetch_events(self, battle_id: str) -> list:
+        """Eventos de la batalla: API oficial de Albion y, si falla, AlbionBB (como antes)."""
+        try:
+            return await self._gameinfo_events(battle_id)
+        except Exception as exc:
+            print(f"Killboard {battle_id}: API oficial falló ({exc!r}), pruebo AlbionBB")
         events = await self.fetch_json(f"{BASE_URL}/battles/kills", {"ids": battle_id})
         if not isinstance(events, list):
             raise RuntimeError("la respuesta de kills no tiene el formato esperado")
+        return events
+
+    async def fetch_detail(self, battle_id: str):
+        try:
+            d = await self.fetch_json(f"{GAMEINFO_BASE}/api/gameinfo/battles/{battle_id}")
+            if isinstance(d, dict) and d:
+                return d
+        except Exception as exc:
+            print(f"Killboard {battle_id}: ficha en la API oficial falló ({exc!r}), pruebo AlbionBB")
+        return await self.fetch_json(f"{BASE_URL}/battles/{battle_id}")
+
+    async def fetch_battle(self, battle_id: str) -> dict:
+        events = await self.fetch_events(battle_id)
         parsed = kb.parse_events(events, KB_GUILDS)
         try:
-            detail = await self.fetch_json(f"{BASE_URL}/battles/{battle_id}")
+            detail = await self.fetch_detail(battle_id)
             kb.add_attendees(parsed, extract_guild_names(detail, KB_GUILDS))
         except Exception as exc:                         # la ficha solo suma asistencia: si falla, se sigue con los eventos
             print(f"Killboard {battle_id}: no pude leer la ficha de la batalla: {exc!r}")
@@ -910,9 +946,9 @@ class KillboardCog(commands.Cog):
             return await _say(interaction, "❌ Indicá una sola batalla.")
         await interaction.response.defer(ephemeral=True)
         try:
-            events = await self.fetch_json(f"{BASE_URL}/battles/kills", {"ids": ids[0]})
+            events = await self.fetch_events(ids[0])
         except Exception as exc:
-            return await _say(interaction, f"❌ AlbionBB no respondió: {exc}")
+            return await _say(interaction, f"❌ Ni la API de Albion ni AlbionBB respondieron: {exc}")
         if not isinstance(events, list):
             return await _say(interaction, "❌ La respuesta no es una lista de eventos. Formato inesperado.")
         p = kb.parse_events(events, KB_GUILDS)
@@ -938,7 +974,7 @@ class KillboardCog(commands.Cog):
         batch, done, failed = pending[:RESULTS_BATCH], 0, []
         for bid in batch:                                   # de a uno y con pausa, para no saturar AlbionBB
             try:
-                events = await self.fetch_json(f"{BASE_URL}/battles/kills", {"ids": bid})
+                events = await self.fetch_events(bid)
                 if not isinstance(events, list) or not events:
                     raise RuntimeError("sin eventos")
                 k, d = kb.ally_totals(events, {kb.norm(g) for g in KB_GUILDS})
