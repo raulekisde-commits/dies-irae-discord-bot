@@ -80,7 +80,10 @@ class FocoSpecsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fdb.parse_level(bad)
         self.assertEqual(fdb.weapons_of(["Sword", "Leather Hood", "Food", "Bow"]), ["Sword", "Leather Hood", "Bow"])
-        self.assertEqual(len(set(k for k, _b in fdb.SPEC_ITEMS.values())), 27)
+        self.assertEqual(len(set(k for k, _b in fdb.SPEC_ITEMS.values())), 32)
+        self.assertEqual(fdb.weapons_of(["Metal Bar", "Food"]), ["Metal Bar"])
+        self.assertEqual([k for k, _n in fdb.tree_of("Metal Bar")], [f"T{t}_METALBAR" for t in range(4, 9)])
+        self.assertEqual(fdb.parse_tree_text("Planks", "T4 Planks: 100\nT8 Planks: 40"), {"T4_PLANKS": 100, "T8_PLANKS": 40})
         self.assertEqual(len(fdb.tree_of("Off-hands")), 18)
 
 

@@ -76,7 +76,11 @@ ARMOR_MAIN = {
 OFFHAND_MAIN = {
     "Off-hands": ("OFF_SHIELD", "Shield"),
 }
-SPEC_ITEMS = {**WEAPON_MAIN, **ARMOR_MAIN, **OFFHAND_MAIN}   # todo lo que tiene spec de crafteo en el ticket
+# Refinamiento: material del ticket -> (clave de la spec T4, nombre). La línea es T4 a T8 (spec de refinado por tier).
+REFINE_MATERIALS = {"Metal Bar": "METALBAR", "Planks": "PLANKS", "Cloth": "CLOTH", "Leather": "LEATHER", "Stone Block": "STONEBLOCK"}
+REFINE_MAIN = {mat: (f"T4_{code}", f"T4 {mat}") for mat, code in REFINE_MATERIALS.items()}
+REFINE_TREE = {f"T4_{code}": [(f"T{t}_{code}", f"T{t} {mat}") for t in range(4, 9)] for mat, code in REFINE_MATERIALS.items()}
+SPEC_ITEMS = {**WEAPON_MAIN, **ARMOR_MAIN, **OFFHAND_MAIN, **REFINE_MAIN}   # todo lo que tiene spec en el ticket
 _NUM = re.compile(r"^(\d+(?:[.,]\d+)*)\s*([km]?)$")
 
 
@@ -146,7 +150,7 @@ def top(db_path: str) -> List[Tuple[int, int, int]]:
 
 
 def weapons_of(items: List[str]) -> List[str]:
-    """Las armas y armaduras (con rama main) entre los ítems elegidos, en el mismo orden."""
+    """Las armas, armaduras y materiales de refinamiento (con spec) entre los ítems elegidos, en el mismo orden."""
     return [it for it in items if it in SPEC_ITEMS]
 
 
@@ -228,7 +232,7 @@ def get_config(db_path: str, key: str) -> Optional[str]:
 def tree_of(item: str) -> List[Tuple[str, str]]:
     """[(ítem base, nombre)] de toda la línea de crafteo del ítem del ticket (rama main primero)."""
     main = SPEC_ITEMS[item][0]
-    return SPEC_TREE.get(main) or [(main, SPEC_ITEMS[item][1])]
+    return SPEC_TREE.get(main) or REFINE_TREE.get(main) or [(main, SPEC_ITEMS[item][1])]
 
 
 def tree_text(item: str, specs: Dict[str, int]) -> str:
