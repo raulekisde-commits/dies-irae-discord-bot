@@ -183,9 +183,10 @@ class SolvedView(discord.ui.View):
 
 class WarnView(discord.ui.View):
     """Después de Solucionado: le pregunta a quien lo apretó si quiere ponerle un warning a la persona."""
-    def __init__(self, cog: "ChestAuditCog", actor_id: int, target_id: int, title: str):
+    def __init__(self, cog: "ChestAuditCog", actor_id: int, target_id: int, title: str, reason: Optional[str] = None):
         super().__init__(timeout=600)
         self.cog, self.actor_id, self.target_id, self.title, self.done = cog, actor_id, target_id, title, False
+        self.reason = reason                                   # motivo del warning (si no, el de /chest auditar)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.actor_id:
@@ -199,7 +200,7 @@ class WarnView(discord.ui.View):
             return await interaction.response.send_message("Ya fue procesado.", ephemeral=True)
         self.done = True
         import warnings_sys as ws
-        reason = f"No depositar loot en el chest ({self.title})"[:ws.REASON_MAX]
+        reason = (self.reason or f"No depositar loot en el chest ({self.title})")[:ws.REASON_MAX]
         try:
             wid, total = await asyncio.to_thread(ws.add_warning, self.cog.db_path, interaction.guild.id, self.target_id, reason,
                                                  interaction.user.id)
