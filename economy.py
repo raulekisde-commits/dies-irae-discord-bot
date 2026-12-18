@@ -1453,10 +1453,18 @@ class EconomyCog(commands.Cog):
             return await self._ephemeral(interaction, "❌ El archivo es demasiado grande (máx. 5 MB).")
         await interaction.response.defer(ephemeral=True)
         movements = []
+        read = set()
         for label, f in files.items():
             where = "" if label == "principal" else f" de {label}"
             try:
-                movements += embo_db.parse_movements(await f.read())
+                data = await f.read()
+                if data in read:
+                    return await self._ephemeral(interaction, f"❌ El log{where} es el mismo archivo que otro de los adjuntos. No se cargó nada.")
+                read.add(data)
+                parsed = embo_db.parse_movements(data)
+                for m in parsed:
+                    m.src = label
+                movements += parsed
             except embo_db.EmboError as exc:
                 return await self._ephemeral(interaction, f"❌ Log{where}: {exc}")
             except Exception:

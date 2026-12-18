@@ -159,6 +159,26 @@ class EmboImportTests(DiscordBase):
         self.assertIn("**04/11/2026**", text); self.assertIn("16:06 UTC", text)        # el movimiento más nuevo cargado
         self.assertIn("pendiente", text); self.assertIn("activo", text)
 
+    def test_cargar_dia_suma_el_log_de_smogged(self):
+        smogg = VACIO + '"2026-11-04 10:00:00"\t"SraGendarme"\t"Deposit"\t"4"\n'
+        smogged = VACIO + '"2026-11-04 10:00:00"\t"ElNikitooo"\t"Deposit"\t"6"\n'
+        text = self.call("embo_load_day", self.stf, archivo(smogg), archivo(smogged, "utf-16"), "04/11/2026")
+        self.assertIn("cargados ahora: **2**", text)
+        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 4)
+        self.assertEqual(embo_db.get_balance(self.db, self.bob.id), 6)
+        self.assertIn("Log de Smogged", self.call("embo_load_day", self.stf, archivo(smogg), archivo("a\tb\n1\t2\n"), "04/11/2026"))
+
+    def test_cargar_dia_no_duplica_si_se_sube_el_mismo_log_dos_veces(self):
+        smogg = VACIO + ('"2026-11-04 10:00:00"\t"SraGendarme"\t"Withdrawal"\t"-10"\n'
+                         '"2026-11-04 10:00:00"\t"SraGendarme"\t"Withdrawal"\t"-10"\n')   # dos retiros reales iguales
+        self.assertIn("mismo archivo", self.call("embo_load_day", self.stf, archivo(smogg), archivo(smogg), "04/11/2026"))
+        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 0)
+        self.call("embo_load_day", self.stf, archivo(smogg), archivo(VACIO), "04/11/2026")
+        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), -20)                   # los dos retiros iguales cuentan
+        text = self.call("embo_load_day", self.stf, archivo(smogg), archivo(smogg, "utf-16"), "04/11/2026")  # en los dos adjuntos
+        self.assertIn("cargados ahora: **0**", text)
+        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), -20)
+
 
 class EmboIconoYTopTests(DiscordBase):
     def call(self, cmd, who, *a):
@@ -222,12 +242,3 @@ class EmboIconoYTopTests(DiscordBase):
 
 if __name__ == "__main__":
     unittest.main()
-
-    def test_cargar_dia_suma_el_log_de_smogged(self):
-        smogg = VACIO + '"2026-11-04 10:00:00"\t"SraGendarme"\t"Deposit"\t"4"\n'
-        smogged = VACIO + '"2026-11-04 10:00:00"\t"ElNikitooo"\t"Deposit"\t"6"\n'
-        text = self.call("embo_load_day", self.stf, archivo(smogg), archivo(smogged, "utf-16"), "04/11/2026")
-        self.assertIn("cargados ahora: **2**", text)
-        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 4)
-        self.assertEqual(embo_db.get_balance(self.db, self.bob.id), 6)
-        self.assertIn("Log de Smogged", self.call("embo_load_day", self.stf, archivo(smogg), archivo("a\tb\n1\t2\n"), "04/11/2026"))
