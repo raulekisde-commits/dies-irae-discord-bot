@@ -176,7 +176,7 @@ class EmboImportTests(DiscordBase):
         self.call("embo_load_day", self.stf, archivo(smogg), archivo(VACIO), "04/11/2026")
         self.assertEqual(embo_db.get_balance(self.db, self.alice.id), -20)                   # los dos retiros iguales cuentan
         text = self.call("embo_load_day", self.stf, archivo(smogg), archivo(smogg, "utf-16"), "04/11/2026")  # en los dos adjuntos
-        self.assertIn("cargados ahora: **0**", text)
+        self.assertIn("mismas filas", text)
         self.assertEqual(embo_db.get_balance(self.db, self.alice.id), -20)
 
 
@@ -242,3 +242,48 @@ class EmboIconoYTopTests(DiscordBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmboDosGuildsTests(unittest.TestCase):
+    """La misma fila en el log de Smogg y en el de Smogged son dos movimientos (columna Guild o adjunto de Smogged)."""
+    ROW = '"2026-11-04 16:06:09"\t"SraGendarme"\t"Deposit"\t"10"'
+
+    def setUp(self):
+        import tempfile
+        fd, self.db = tempfile.mkstemp(suffix=".sqlite3"); os.close(fd)
+        embo_db.init_schema(self.db)
+
+    def tearDown(self):
+        os.remove(self.db)
+
+    def load(self, text, src="principal"):
+        mv = embo_db.parse_movements(text.encode())
+        for m in mv:
+            m.src = src
+        return mv
+
+    def test_misma_fila_en_las_dos_guilds_por_adjunto(self):
+        mv = self.load(VACIO + self.ROW + "\n") + self.load(VACIO + self.ROW + "\n", "Smogged")
+        res = embo_db.import_movements(self.db, mv, {"sragendarme": 5}, actor_id=1, kind="add")
+        self.assertEqual((res.applied, res.duplicates), (2, 0))
+        self.assertEqual(embo_db.get_balance(self.db, 5), 20)
+        res = embo_db.import_movements(self.db, mv, {"sragendarme": 5}, actor_id=1, kind="add")   # subirlo de nuevo
+        self.assertEqual((res.applied, res.duplicates), (0, 2))
+        self.assertEqual(embo_db.loaded_days(self.db, ["2026-11-04"]), {"2026-11-04"})
+
+    def test_columna_guild_del_recolector(self):
+        head = '"Date"\t"Player"\t"Reason"\t"Amount"\t"Guild"\n'
+        mv = self.load(head + self.ROW + '\t"Smogg"\n' + self.ROW + '\t"Smogged"\n')
+        self.assertEqual([m.guild_tag for m in mv], ["", "smogged"])
+        res = embo_db.import_movements(self.db, mv, {"sragendarme": 5}, actor_id=1, kind="add")
+        self.assertEqual(res.applied, 2)
+
+    def test_smogged_cargado_antes_del_cambio_no_se_repite(self):
+        c = embo_db.connect(self.db)
+        with embo_db.write_tx(c):      # como quedaba antes: fila de Smogged con la clave vieja
+            embo_db.tx_apply(c, user_id=5, mode="add", amount=10, actor_id=1,
+                             request_key="embomov:2026-11-04 16:06:09|sragendarme|deposit|10|1", reason="x", kind="add")
+        c.close()
+        res = embo_db.import_movements(self.db, self.load(VACIO + self.ROW + "\n", "Smogged"), {"sragendarme": 5}, actor_id=1, kind="add")
+        self.assertEqual((res.applied, res.duplicates), (0, 1))
+        self.assertEqual(embo_db.get_balance(self.db, 5), 10)

@@ -1472,6 +1472,14 @@ class EconomyCog(commands.Cog):
                 return await self._ephemeral(interaction, f"❌ No pude leer el archivo{where}.")
         if not movements:
             return await self._ephemeral(interaction, "❌ No encontré movimientos en el archivo.")
+        # una fila igual en Smogg y en Smogged son dos movimientos (cada guild tiene su log); el mismo log entero en los
+        # dos adjuntos, no
+        by_src: dict = {}
+        for m in movements:
+            by_src.setdefault(m.src, []).append(m)
+        if len(by_src) > 1 and any(embo_db.same_rows(by_src.get("principal", []), v) for k, v in by_src.items() if k != "principal"):
+            return await self._ephemeral(interaction, "❌ El log de Smogged tiene exactamente las mismas filas que el de Smogg: "
+                                                      "parece el mismo log subido dos veces. No se cargó nada.")
         skip_days = None
         if before_day:                                                # sin fecha: se saltean los días que ya estaban cargados
             file_days = {m.day for m in movements if m.day < before_day}
