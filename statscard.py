@@ -773,7 +773,7 @@ def _cache_get(store: OrderedDict, key: str):
     hit = store.get(key)
     if hit is None:
         return None
-    if hit[0] < time.monotonic():
+    if hit[0] <= time.monotonic():                 # TTL 0 = sin caché, aunque el reloj no haya avanzado
         store.pop(key, None)
         return None
     store.move_to_end(key)
