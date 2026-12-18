@@ -38,7 +38,7 @@ class ContentFuente(unittest.TestCase):
     def test_content_sin_bomb_ni_combatlog(self):
         self.assertIn('if bomb_action and not message.mentions and run.get("kind") != "content":', self.src)   # sin Bomb en el hilo
         self.assertIn('if run.get("kind") != "content":', self.src)                      # sin panel/tarea de combatlog
-        self.assertIn('if cog is not None and run.get("kind") != "content":', self.src)  # sin tarea de revisar el combat log
+        self.assertIn("ya no se crean las tareas «Repartir el split» ni «Revisar el combat log»", self.src)  # ni en /cta ni en /content
 
     def test_migraciones(self):
         self.assertIn('"cta_runs", "kind"', self.src)

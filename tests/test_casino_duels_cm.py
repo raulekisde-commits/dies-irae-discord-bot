@@ -780,11 +780,14 @@ class CambioMonedaTests(DiscordBase):
         self.press("on_close", self.council, buy_ch)                     # cerrado dos veces: no suma de nuevo
         self.assertEqual(edb.top_users(self.db)[1], [(self.council.id, 1)])
 
-    def test_owner_can_close_own_sell_ticket_but_cooldown_stays(self):
+    def test_owner_cannot_close_own_sell_ticket_and_cooldown_stays(self):
         self.fund(self.alice, 100)
         self.open_sell()
         ch = self.last_channel()
-        self.press("on_close", self.alice, ch)
+        self.assertIn("Council", self.press("on_close", self.alice, ch).text)                # la dueña no lo puede cerrar: lo cierra el Council
+        self.assertFalse(ch.deleted)
+        self.assertEqual(ddb.get_by_channel(self.db, ch.id).status, "open")
+        self.press("on_close", self.council, ch)
         self.assertTrue(ch.deleted)
         self.assertEqual(ddb.get_by_channel(self.db, ch.id).status, "closed")
         self.assertGreater(ddb.sell_cooldown_remaining(self.db, GUILD_ID, self.alice.id), 0)    # cerrarlo NO devuelve las 8 h

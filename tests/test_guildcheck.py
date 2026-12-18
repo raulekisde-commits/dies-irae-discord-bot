@@ -28,6 +28,12 @@ EXPORT = ('"Character Name"\t"Last Seen"\t"Roles"\n'
           '"Andresra"\t"10/20/2026 05:02:02"\t"Siphoned"\n')
 
 
+def export_reciente():
+    """EXPORT con zabonin conectado hace 1 hora: las pruebas que comparan contra la hora real no vencen con el tiempo."""
+    hace_un_rato = datetime.now(timezone.utc) - timedelta(hours=1)
+    return EXPORT.replace("11/15/2026 13:24:04", hace_un_rato.strftime("%m/%d/%Y %H:%M:%S"))
+
+
 class ParseTests(unittest.TestCase):
     def test_parse_last_seen_utf8_y_utf16(self):
         for raw in (EXPORT.encode("utf-8"), EXPORT.encode("utf-16")):
@@ -75,7 +81,7 @@ class GuildCheckTests(DiscordBase):
 
     def test_inactivos_con_archivo_y_dueño(self):
         async def read():
-            return EXPORT.encode("utf-16")
+            return export_reciente().encode("utf-16")
         archivo = types.SimpleNamespace(size=100, read=read)
         i = self.inter(self.staff)
         run(self.cog.do_inactivos(i, 7, archivo))
@@ -181,7 +187,7 @@ class GuildCheckTests(DiscordBase):
         self.assertIn("Total: **1**", i.text)
 
     def test_kick_lista_por_motivo_y_ausencia(self):
-        gdb.save_from_export(self.db, EXPORT.encode(), datetime.now(timezone.utc))
+        gdb.save_from_export(self.db, export_reciente().encode(), datetime.now(timezone.utc))
         start, end = gdb.week_bounds(-1)
         self._cta(1, start + timedelta(hours=5), [self.bob.id], voice=[self.bob.id])
         import ausencias

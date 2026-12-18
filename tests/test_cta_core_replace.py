@@ -40,7 +40,8 @@ class CoreReplace(unittest.TestCase):
                 c.close()
 
         src = open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
-        ns = {"Optional": Optional, "db_immediate": db_immediate, "datetime": datetime, "timezone": timezone,
+        import permisos
+        ns = {"Optional": Optional, "permisos": permisos, "db_immediate": db_immediate, "datetime": datetime, "timezone": timezone,
               "_cta_parse_dt": lambda v: datetime.fromisoformat(v), "cta_now_iso": lambda: datetime.now(timezone.utc).isoformat()}
         want = {"CTA_CORE_ROLE_ID", "cta_has_core", "cta_core_takeover"}
         for node in ast.parse(src).body:

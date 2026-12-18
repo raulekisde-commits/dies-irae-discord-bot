@@ -4736,7 +4736,7 @@ def cta_legacy_window_end(run: dict, snapshot: dict):
     return _cta_parse_dt(run["created_at"]) + timedelta(minutes=CTA_LEGACY_MINUTES)
 
 
-CTA_CORE_ROLE_ID = 1465833385804038427              # Core: puede reemplazar en /cta a quien no tenga Core (con confirmación)
+CTA_CORE_ROLE_ID = permisos.LEGACY_ROLE_ID          # Core: puede reemplazar en /cta a quien no tenga Core (con confirmación)
 
 
 def cta_has_core(member) -> bool:

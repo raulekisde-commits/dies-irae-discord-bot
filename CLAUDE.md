@@ -36,10 +36,10 @@
 
 ## Pruebas
 
-- Python **3.12 o más nuevo** (el código usa f-strings de PEP 701; `runtime.txt` dice 3.11.9 y está desactualizado).
+- Python **3.12 o más nuevo** (el código usa f-strings de PEP 701). `runtime.txt` pide 3.13 (Railway lo lee al armar el bot).
 - `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"` (≈4–5 min, 1 496 casos). Un módulo:
   `cd tests && python -m unittest test_<módulo>`. `tests/discord_stub.py` reemplaza discord.py sin red.
-- Al 2026-12-18 hay 11 fallos previos en `main` (lista en `AUDITORIA-2026-12-18.md`, P3). Comparar contra esa lista:
-  un fallo nuevo es una regresión.
+- Única prueba que falla a propósito: `test_limite_comandos.test_aviso_antes_de_llegar_al_tope` (95 comandos raíz,
+  aviso desde 90): hay que agrupar comandos. Cualquier otro fallo es una regresión.
 - Un comando nuevo o renombrado suele romper pruebas que listan comandos (`test_economy_discord`, `test_unique_slash`,
   `test_limite_comandos`): actualizarlas en el mismo cambio.

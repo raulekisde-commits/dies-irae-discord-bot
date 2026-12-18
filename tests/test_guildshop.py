@@ -651,11 +651,14 @@ class ShopDiscordTests(unittest.TestCase):
 
     def fake_wujupon(self):
         given = []
+        acumulado = {}
 
         class FakeWujupon:
-            async def run(self, fn, **kw):
-                given.append((kw["user_id"], kw["count"], kw["request_key"]))
-                return 4
+            async def run(self, fn, **kw):                                      # imita wujupon_db.add_sale_progress
+                won, acumulado[kw["user_id"]] = divmod(acumulado.get(kw["user_id"], 0) + kw["amount"], kw["threshold"])
+                if won > 0:
+                    given.append((kw["user_id"], won, kw["request_key"]))
+                return won, 4, acumulado[kw["user_id"]]
 
             async def _channel(self, _setting):
                 return None
@@ -692,11 +695,11 @@ class ShopDiscordTests(unittest.TestCase):
         self.assertIn("Seller", i.text)
         self.assertEqual(given, [])
 
-    def test_sale_of_exactly_4m_or_less_gives_no_spin(self):
+    def test_sale_under_4m_gives_no_spin_yet(self):
         given = self.fake_wujupon()
         self.publish_panels()
         ch, _ = self.open_ticket()
-        self.start_sale(ch, self.seller, "silver", "4.000.000")                 # justo 4M: no supera
+        self.start_sale(ch, self.seller, "silver", "3.999.999")                 # menos de 4M: queda acumulado para la próxima
         self.confirm(ch, self.seller)
         self.assertEqual(given, [])
 
