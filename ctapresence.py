@@ -6,7 +6,13 @@ la web marca:
   - left_early: anotado que se desconectó antes del 75 % de la CTA → warning solo si staff lo elige (por defecto no).
 Acá, cada 30 s, se toman los cambios (bot_cta_presence_take), se pone o se saca el warning y se avisa a la web
 (bot_cta_presence_done) con el id del warning que quedó. Sin clave del bot (/clave-specs o SMOGG_SPECS_KEY) no hace nada.
-Si la misma persona ya tiene el warning automático de skipper de esa CTA (lista de conectados subida a mano), no se duplica."""
+Si la misma persona ya tiene el warning automático de skipper de esa CTA (lista de conectados subida a mano), no se duplica.
+
+Migración v36 de la web:
+  - not_in_party: anotado que no estaba en la party del juego (lo que manda AlbionRecolector) · warning si staff lo elige.
+  - no_show: anotado que no se conectó durante la CTA · warning si staff lo elige.
+  - Sacar del split: staff pide sacar a alguien del split que creó la CTA (cta_split_actions). Se toma con
+    bot_cta_split_take, se saca con splits_db.remove_people, se actualiza el panel y se avisa con bot_cta_split_done."""
 import asyncio
 import traceback
 from typing import Dict, Optional, Tuple
@@ -22,11 +28,37 @@ POLL_SECONDS = 30
 def reason(row: dict) -> str:
     title = str(row.get("title") or f"CTA #{row.get('run_id')}")[:120]
     name = str(row.get("name") or "")
-    if row.get("kind") == "skipper":
+    kind = row.get("kind")
+    if kind == "skipper":
         pct = row.get("pct")
         part = f" el {float(pct):.0f} % de la CTA" if pct is not None else ""
         return f"{title}: estuvo conectado{part} con {name} y no se anotó (skipper)"
+    if kind == "not_in_party":
+        return f"{title}: estaba anotado y no estuvo en la party ({name})"
+    if kind == "no_show":
+        return f"{title}: estaba anotado y no se conectó ({name})"
     return f"{title}: se desconectó antes de terminar la CTA ({name}) y no volvió"
+
+
+def remove_from_split(db_path: str, row: dict):
+    """Saca a la persona del split que creó la CTA. Devuelve (split o None, error o "")."""
+    import splits_db as sdb
+    raw = str(row.get("discord_id") or "").strip()
+    if not raw.isdigit():
+        return None, "sin Discord vinculado: no sé a quién sacar"
+    s = sdb.find_by_cta(db_path, int(row.get("run_id") or 0))
+    if s is None:
+        return None, "esta CTA no tiene split"
+    if not s.is_open:
+        return None, "el split ya está cerrado"
+    uid = int(raw)
+    if uid not in s.people and uid not in [lt.user_id for lt in s.looters]:
+        return s, ""                                             # ya no estaba: nada que hacer
+    try:
+        sdb.remove_people(db_path, s.id, [uid])
+    except sdb.SplitError as exc:
+        return None, str(exc)[:300]
+    return s, ""
 
 
 def resolve_user(row: dict, name_to_user: Dict[str, int]) -> Optional[int]:
@@ -76,6 +108,7 @@ class CtaPresenceCog(commands.Cog):
     def __init__(self, bot, db_path: str, guild_id: int):
         self.bot, self.db_path, self.guild_id = bot, db_path, guild_id
         self._warned = False
+        self._warned_split = False
 
     async def cog_load(self):
         self.poll.start()
@@ -90,11 +123,15 @@ class CtaPresenceCog(commands.Cog):
 
     @tasks.loop(seconds=POLL_SECONDS)
     async def poll(self):
-        import compoweb
         import ctaweb
         key = await asyncio.to_thread(ctaweb.bot_key, self.db_path)
         if not key:
             return
+        await self._presence(key)
+        await self._splits(key)
+
+    async def _presence(self, key: str):
+        import compoweb
         try:
             rows = await asyncio.to_thread(compoweb._smogg_post, "bot_cta_presence_take", {"p_key": key})
         except Exception as exc:
@@ -120,6 +157,37 @@ class CtaPresenceCog(commands.Cog):
                                         {"p_key": key, "p_id": int(row["id"]), "p_warning": wid, "p_error": err})
             except Exception as exc:
                 print(f"[ctapresence] no pude marcar la fila {row.get('id')}: {exc}")
+
+    async def _splits(self, key: str):
+        """Pedidos de la web de sacar gente del split de la CTA (migración v36)."""
+        import compoweb
+        try:
+            rows = await asyncio.to_thread(compoweb._smogg_post, "bot_cta_split_take", {"p_key": key})
+        except Exception as exc:
+            if not self._warned_split:                           # sin la migración v36: se avisa una vez en la consola
+                print(f"[ctapresence] no pude leer los pedidos de split de la web: {exc}")
+                self._warned_split = True
+            return
+        self._warned_split = False
+        cog = self.bot.get_cog("SplitsCog")
+        for row in rows if isinstance(rows, list) else []:
+            err = ""
+            try:
+                s, err = await asyncio.to_thread(remove_from_split, self.db_path, row)
+                if s is not None and not err and cog is not None:
+                    await cog.sync_split(s.id)
+                    th = await cog._get_channel(s.thread_id) if s.thread_id else None
+                    if th is not None:
+                        who = row.get("created_by_name") or "staff desde la web"
+                        await th.send(f"➖ <@{int(row['discord_id'])}> salió del split ({row.get('name') or ''}: no estaba en la party). Lo pidió {who}.",
+                                      allowed_mentions=discord.AllowedMentions.none())
+            except Exception as exc:
+                traceback.print_exc()
+                err = repr(exc)[:300]
+            try:
+                await asyncio.to_thread(compoweb._smogg_post, "bot_cta_split_done", {"p_key": key, "p_id": int(row["id"]), "p_error": err})
+            except Exception as exc:
+                print(f"[ctapresence] no pude marcar el pedido de split {row.get('id')}: {exc}")
 
     @poll.before_loop
     async def _wait_ready(self):
