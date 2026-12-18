@@ -36,6 +36,14 @@ def set_albion_lookup(fn) -> None:
     ALBION_LOOKUP = fn
 
 
+SPLIT_LISTENER = None         # lo registra bot.py: fn(source_cta_id) cuando cambia un split que salió de una CTA (la web lo muestra)
+
+
+def set_split_listener(fn) -> None:
+    global SPLIT_LISTENER
+    SPLIT_LISTENER = fn
+
+
 async def _say(interaction: discord.Interaction, text: str, **kw):
     try:
         if interaction.response.is_done():
@@ -717,6 +725,11 @@ class SplitsCog(commands.Cog):
         s = await self.run(sdb.get_split, split_id)
         if s is None:
             return
+        if s.source_cta_id and SPLIT_LISTENER is not None:
+            try:
+                SPLIT_LISTENER(int(s.source_cta_id))
+            except Exception as exc:
+                print(f"⚠️ Split #{split_id}: no pude avisar a la web: {exc!r}")
         view = ((SplitEditingPanelView(self) if s.is_editing else SplitPanelView(self)) if s.is_open
                 else SplitClosedPanelView(self) if s.status == "closed" else None)
         try:

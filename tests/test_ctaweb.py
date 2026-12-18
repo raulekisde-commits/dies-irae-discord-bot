@@ -52,6 +52,16 @@ class CtaWebTests(unittest.TestCase):
         self.assertEqual(p["data"]["builds_url"], SNAP["builds_url"])
         self.assertIsNone(p["data"]["final_at"])                  # sin terminar (y la tabla de prueba no tiene la columna)
         json.dumps(p)                                             # se puede mandar tal cual
+        self.assertIsNone(p["data"]["split"])                     # todavía sin split
+
+    def test_split_de_la_cta(self):
+        import splits_db as sdb
+        sdb.init_schema(self.db)
+        sid = sdb.create_split(self.db, guild_id=5, creator_id=1, title="CTA", people=[BIG, 55555], looters=[77777], source_cta_id=7)
+        sdb.set_location(self.db, sid, channel_id=20, message_id=30)
+        sp = ctaweb.build_payload(ctaweb.collect(self.db, 7), 5)["data"]["split"]
+        self.assertEqual((sp["id"], sp["status"], sp["url"]), (sid, "open", "https://discord.com/channels/5/20/30"))
+        self.assertEqual((sp["people"], sp["looters"]), ([str(BIG), "55555", "77777"], ["77777"]))
 
     def test_cancelada_y_combatlog(self):
         c = sqlite3.connect(self.db)

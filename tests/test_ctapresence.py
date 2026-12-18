@@ -63,6 +63,30 @@ class CtaPresenceTests(unittest.TestCase):
         cp.apply(self.db, G, dict(ROW, warn=False), {}, BOT)          # desmarcarlo en la web no toca el del hilo de stats
         self.assertEqual(len(self.warnings()), 1)
 
+    def test_motivos_nuevos(self):
+        self.assertIn("no estuvo en la party", cp.reason(dict(ROW, kind="not_in_party")))
+        self.assertIn("no se conectó", cp.reason(dict(ROW, kind="no_show")))
+        wid, err = cp.apply(self.db, G, dict(ROW, kind="no_show", discord_id=str(U)), {}, BOT)
+        self.assertEqual(err, "")
+        self.assertIsNotNone(wid)
+
+    def test_sacar_del_split(self):
+        import splits_db as sdb
+        sdb.init_schema(self.db)
+        sid = sdb.create_split(self.db, guild_id=G, creator_id=BOT, title="CTA", people=[U, 11], looters=[12], source_cta_id=517)
+        row = {"id": 1, "run_id": 517, "discord_id": str(U), "name": "Mortadela4"}
+        s, err = cp.remove_from_split(self.db, row)
+        self.assertEqual((s.id, err), (sid, ""))
+        self.assertNotIn(U, sdb.get_split(self.db, sid).people)
+        s, err = cp.remove_from_split(self.db, row)                   # repetido: no falla
+        self.assertEqual(err, "")
+        _, err = cp.remove_from_split(self.db, dict(row, discord_id=str(12)))   # looter: sale de los dos
+        self.assertEqual(err, "")
+        got = sdb.get_split(self.db, sid)
+        self.assertEqual((got.people, [lt.user_id for lt in got.looters]), ([11], []))
+        self.assertEqual(cp.remove_from_split(self.db, dict(row, run_id=1))[1], "esta CTA no tiene split")
+        self.assertIn("Discord", cp.remove_from_split(self.db, dict(row, discord_id=None))[1])
+
 
 if __name__ == "__main__":
     unittest.main()

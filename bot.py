@@ -4172,6 +4172,7 @@ async def albion_participantes_para_split(guild: discord.Guild, texto: str, guil
 try:
     import splits as _splits_mod
     _splits_mod.set_albion_lookup(albion_participantes_para_split)
+    _splits_mod.set_split_listener(lambda cta_id: ctaweb_request_push(int(cta_id)))   # la web muestra el split de cada CTA
 except Exception as _exc:                         # si splits.py no está, el resto del bot sigue funcionando
     print(f"⚠️ No pude conectar AlbionBB con los splits: {_exc!r}")
 
@@ -6133,6 +6134,7 @@ async def cta_create_track_split(run_id: int):
         await say(f"⚠️ No pude generar el split de esta CTA. {error or ''} Podés crearlo a mano con `/split`.".strip())
         return result
     db_execute("UPDATE cta_runs SET split_state=?  WHERE id=?", (int(split.id), run_id))
+    ctaweb_request_push(run_id)                                                         # la web muestra el split de la CTA
     cta_audit(int(run["guild_id"]), int(run["created_by"]), "cta_split_created", run_id, f"split={split.id}; anotados={len(user_ids)}")
     link = getattr(msg, "jump_url", None) if msg is not None else None
     await say(f"📊 Generé el split de {'este contenido' if is_content else 'esta CTA'} con **{len(user_ids)}** anotado(s)" + (f": {link}" if link else ".") +

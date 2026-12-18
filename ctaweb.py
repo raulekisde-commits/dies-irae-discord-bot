@@ -71,7 +71,23 @@ def collect(db_path: str, run_id: int) -> Optional[dict]:
         return None
     finally:
         conn.close()
-    return {"run": run, "signups": signups, "bombs": bombs, "cls": cls, "chars": chars, "alts": alts}
+    return {"run": run, "signups": signups, "bombs": bombs, "cls": cls, "chars": chars, "alts": alts, "split": split_info(db_path, run_id)}
+
+
+def split_info(db_path: str, run_id: int) -> Optional[dict]:
+    """El split que creó esta CTA (si hay): estado, quién está y el enlace al panel. La web lo muestra y pide sacar gente."""
+    try:
+        import splits_db as sdb
+        s = sdb.find_by_cta(db_path, int(run_id))
+    except Exception:
+        return None
+    if s is None:
+        return None
+    url = (f"https://discord.com/channels/{int(s.guild_id)}/{int(s.channel_id)}/{int(s.message_id)}"
+           if s.channel_id and s.message_id else None)
+    return {"id": int(s.id), "status": str(s.status), "url": url,
+            "people": [str(int(u)) for u in s.people][:MAX_SLOTS],
+            "looters": [str(int(lt.user_id)) for lt in s.looters][:MAX_SLOTS]}
 
 
 def user_ids(raw: dict) -> List[int]:
@@ -120,7 +136,8 @@ def build_payload(raw: dict, guild_id: int, names: Optional[Dict[int, str]] = No
                  "bombs": [person(u, chars.get(u)) for u in raw["bombs"]],
                  "cls": [person(u, chars.get(u)) for u in raw["cls"]],
                  "builds_url": snap.get("builds_url") or None,
-                 "final_at": run.get("final_at") or None},       # cuándo se terminó / canceló (ventana de los conectados)
+                 "final_at": run.get("final_at") or None,        # cuándo se terminó / canceló (ventana de los conectados)
+                 "split": raw.get("split")},                    # split de la CTA (None si todavía no hay)
     }
 
 
