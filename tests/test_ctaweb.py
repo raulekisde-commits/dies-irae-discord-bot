@@ -44,12 +44,13 @@ class CtaWebTests(unittest.TestCase):
         self.assertEqual([(s["n"], s["party"], s["pos"], s["role"]) for s in p["data"]["slots"]],
                          [(1, 1, 1, "Tank"), (2, 1, 2, "GALATINAS / Spiked"), (3, 2, 1, "Healer")])
         s1, s2 = p["data"]["signups"]
-        self.assertEqual(s1, {"discord_id": str(BIG), "name": "Wuju_", "char": "Wujumecanicos", "slot": "1:1",
+        self.assertEqual(s1, {"discord_id": str(BIG), "name": "Wuju_", "char": "Wujumecanicos", "alts": ["OtroPj"], "slot": "1:1",
                               "option": None, "at": "2026-12-10T20:01:00"})
         self.assertEqual((s2["char"], s2["option"], s2["name"]), (None, "Spiked", ""))
         self.assertEqual(p["data"]["bombs"], [{"discord_id": "77777", "name": "", "char": None}])
         self.assertEqual(p["data"]["cls"], [])
         self.assertEqual(p["data"]["builds_url"], SNAP["builds_url"])
+        self.assertIsNone(p["data"]["final_at"])                  # sin terminar (y la tabla de prueba no tiene la columna)
         json.dumps(p)                                             # se puede mandar tal cual
 
     def test_cancelada_y_combatlog(self):
@@ -59,6 +60,8 @@ class CtaWebTests(unittest.TestCase):
         c.commit(); c.close()
         p = ctaweb.build_payload(ctaweb.collect(self.db, 7), 1)
         self.assertEqual((p["status"], p["final_state"]), ("closed", "cancelled"))
+        raw = ctaweb.collect(self.db, 7); raw["run"]["final_at"] = "2026-12-10T22:30:00+00:00"
+        self.assertEqual(ctaweb.build_payload(raw, 1)["data"]["final_at"], "2026-12-10T22:30:00+00:00")
         self.assertIsNone(ctaweb.collect(self.db, 8))
         self.assertIsNone(ctaweb.collect(self.db, 99))
 

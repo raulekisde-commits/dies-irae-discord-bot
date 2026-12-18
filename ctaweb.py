@@ -46,6 +46,18 @@ def collect(db_path: str, run_id: int) -> Optional[dict]:
                 return []
 
         bombs, cls = users("cta_bombs"), users("cta_looters")
+        # todos los personajes vinculados de cada persona (alters incluidos): la web los usa para saber si alguien
+        # que figura conectado con otro personaje está anotado
+        alts: Dict[int, List[str]] = {}
+        everyone = list(dict.fromkeys([int(s["user_id"]) for s in signups] + bombs + cls))
+        if everyone:
+            try:
+                q = ",".join("?" * len(everyone))
+                for r in conn.execute(f"SELECT discord_id, char_name FROM albion_links WHERE discord_id IN ({q}) ORDER BY id", everyone):
+                    if r["char_name"]:
+                        alts.setdefault(int(r["discord_id"]), []).append(str(r["char_name"])[:40])
+            except sqlite3.OperationalError:
+                pass
         chars: Dict[int, str] = {}
         extra = bombs + cls
         if extra:
@@ -59,7 +71,7 @@ def collect(db_path: str, run_id: int) -> Optional[dict]:
         return None
     finally:
         conn.close()
-    return {"run": run, "signups": signups, "bombs": bombs, "cls": cls, "chars": chars}
+    return {"run": run, "signups": signups, "bombs": bombs, "cls": cls, "chars": chars, "alts": alts}
 
 
 def user_ids(raw: dict) -> List[int]:
@@ -81,8 +93,14 @@ def build_payload(raw: dict, guild_id: int, names: Optional[Dict[int, str]] = No
               "role": str(s.get("role_name") or "")[:60], "emoji": str(s.get("emoji") or "")[:16]}
              for n, s in enumerate(ordered, start=1)]
 
+    alts = raw.get("alts") or {}
+
     def person(uid: int, char: Optional[str]) -> dict:
-        return {"discord_id": str(uid), "name": str(names.get(uid) or "")[:40], "char": (char or None)}
+        out = {"discord_id": str(uid), "name": str(names.get(uid) or "")[:40], "char": (char or None)}
+        others = [c for c in alts.get(uid, []) if c != char][:5]
+        if others:
+            out["alts"] = others
+        return out
 
     signups = []
     for s in raw["signups"]:
@@ -101,7 +119,8 @@ def build_payload(raw: dict, guild_id: int, names: Optional[Dict[int, str]] = No
         "data": {"slots": slots, "signups": signups,
                  "bombs": [person(u, chars.get(u)) for u in raw["bombs"]],
                  "cls": [person(u, chars.get(u)) for u in raw["cls"]],
-                 "builds_url": snap.get("builds_url") or None},
+                 "builds_url": snap.get("builds_url") or None,
+                 "final_at": run.get("final_at") or None},       # cuándo se terminó / canceló (ventana de los conectados)
     }
 
 

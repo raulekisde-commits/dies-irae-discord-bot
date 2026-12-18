@@ -184,6 +184,13 @@ class Movement:
     reason: str
     amount: int          # con signo: Deposit +, Withdrawal −
     src: str = ""        # archivo de origen (log de Smogg / de Smogged): las repeticiones se cuentan por archivo
+    guild: str = ""      # columna Guild (la agrega AlbionRecolector); si falta, la guild sale del adjunto (src)
+
+    @property
+    def guild_tag(self) -> str:
+        """'' para Smogg (las claves de siempre); el nombre de la otra guild (ej. 'smogged') para el resto."""
+        g = (self.guild or ("Smogged" if "smogged" in (self.src or "").casefold() else "")).strip().casefold()
+        return "" if g in ("", "smogg") else g
 
     @property
     def day(self) -> str:
@@ -208,6 +215,7 @@ HEADER_ALIASES = {
     "reason": ("motivo", "reason"),
     "amount": ("cantidad", "amount"),
 }
+OPTIONAL_HEADERS = {"guild": ("guild", "gremio")}
 
 
 def parse_movements(data: bytes) -> List[Movement]:
@@ -236,6 +244,10 @@ def parse_movements(data: bytes) -> List[Movement]:
             raise EmboError("No reconozco el encabezado: tiene que tener las columnas Fecha y hora / Jugador / Motivo / Cantidad "
                             "(o Date / Player / Reason / Amount).")
         cols[key] = idx
+    for key, names in OPTIONAL_HEADERS.items():
+        idx = next((i for i, c in enumerate(head) if c in names), None)
+        if idx is not None:
+            cols[key] = idx
     out: List[Movement] = []
     for r in rows[1:]:
         cell = lambda k: (r[cols[k]] if len(r) > cols[k] else "").strip().strip('"').strip()
@@ -248,8 +260,16 @@ def parse_movements(data: bytes) -> List[Movement]:
             continue
         if amount == 0 or len(when) < 10:
             continue
-        out.append(Movement(when=when[:19], player=player, reason=reason, amount=amount))
+        out.append(Movement(when=when[:19], player=player, reason=reason, amount=amount,
+                            guild=cell("guild") if "guild" in cols else ""))
     return out
+
+
+def same_rows(a: List[Movement], b: List[Movement]) -> bool:
+    """True si dos logs tienen exactamente las mismas filas (el mismo log subido como Smogg y como Smogged)."""
+    from collections import Counter
+    row = lambda m: (m.when, m.player.casefold(), m.reason.casefold(), m.amount)
+    return bool(a) and Counter(map(row, a)) == Counter(map(row, b))
 
 
 def import_movements(db_path: str, movements: List[Movement], name_to_user: dict, *, actor_id: int, kind: str,
@@ -264,6 +284,16 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
     Todo en una sola transacción."""
     res = ImportResult()
     seen: dict = {}
+    # Smogg y Smogged pueden tener la misma fila (misma hora, jugador, motivo y cantidad): son dos movimientos distintos.
+    # Smogg usa la clave de siempre; la otra guild suma su nombre a la clave. Una fila de Smogged cargada antes de este
+    # cambio (con la clave vieja) no se vuelve a cargar, salvo que en este mismo archivo esa clave sea de una fila de Smogg.
+    main_keys: set = set()
+    cnt: dict = {}
+    for m in movements:
+        if not m.guild_tag:
+            b = f"{m.when}|{m.player.casefold()}|{m.reason.casefold()}|{m.amount}"
+            k = cnt[(m.src, b)] = cnt.get((m.src, b), 0) + 1
+            main_keys.add(f"embomov:{b}|{k}")
     conn = connect(db_path)
     try:
         with write_tx(conn):
@@ -278,6 +308,11 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
                 res.days.add(m.day)
                 base = f"{m.when}|{m.player.casefold()}|{m.reason.casefold()}|{m.amount}"
                 n = seen[(m.src, base)] = seen.get((m.src, base), 0) + 1
+                key = f"embomov:{base}|{n}" if not m.guild_tag else f"embomov:{base}|{n}|{m.guild_tag}"   # el día queda en la misma posición (loaded_days)
+                if m.guild_tag and f"embomov:{base}|{n}" not in main_keys and conn.execute(
+                        "SELECT 1 FROM embo_movements WHERE request_key=?", (f"embomov:{base}|{n}",)).fetchone():
+                    res.duplicates += 1                                  # de Smogged, cargada antes con la clave vieja
+                    continue
                 uid = name_to_user.get(m.player.casefold())
                 if uid is None:
                     nf = res.not_found.setdefault(m.player, [0, 0])
@@ -285,7 +320,7 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
                     nf[1] += m.amount
                     continue
                 ch = tx_apply(conn, user_id=uid, mode="add" if m.amount > 0 else "remove", amount=abs(m.amount), actor_id=actor_id,
-                              request_key=f"embomov:{base}|{n}", reason=f"{m.reason or 'Movimiento'} {m.when} ({m.player})",
+                              request_key=key, reason=f"{m.reason or 'Movimiento'} {m.when} ({m.player})",
                               kind=kind)
                 if ch.duplicate:
                     res.duplicates += 1
