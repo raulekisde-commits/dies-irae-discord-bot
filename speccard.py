@@ -1,5 +1,6 @@
 """Imagen con la spec de la rama main de cada arma de un jugador (tickets de Foco Donor). Usa los íconos y fuentes de buildcard."""
 import io
+import re
 from typing import Dict, List, Optional
 
 from PIL import Image, ImageDraw
@@ -33,7 +34,8 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
         y = 110 + (i // cols) * (CELL_H + 16)
         bc.card(img, (x, y, x + CELL_W, y + CELL_H), radius=14)
         d = ImageDraw.Draw(img)
-        bc.put(img, bc.icon_box(f"T8_{key}", ICON), x + 16, y + 16)
+        icon_id = f"T8_{key}" if not re.match(r"^T\d_", key) else key.replace("T4_", "T8_", 1)   # refinamiento: ya trae el tier
+        bc.put(img, bc.icon_box(icon_id, ICON), x + 16, y + 16)
         d = ImageDraw.Draw(img)
         tx = x + 16 + ICON + 16
         d.text((tx, y + 18), branch, font=bc.font(20, True), fill=bc.TEXT)
@@ -52,7 +54,7 @@ def render(player: str, weapons: List[str], specs: Dict[str, int]) -> bytes:
                 txt = txt[:-2] + "…"
             d.text((tx, y + 104), txt, font=f, fill=bc.MUTED)
     if not weapons:
-        d.text((bc.M, 120), "No eligió armas, armaduras ni off-hands.", font=bc.font(20), fill=bc.MUTED)
+        d.text((bc.M, 120), "No eligió armas, armaduras, off-hands ni materiales.", font=bc.font(20), fill=bc.MUTED)
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()

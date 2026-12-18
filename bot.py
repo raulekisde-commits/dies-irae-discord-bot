@@ -532,22 +532,24 @@ FOCO_PANEL_DESC = (
     "¿Te sobra foco? Donalo a la guild para que los Crafters lo usen en el equipo de las CTAs.\n\n"
     "**Cómo funciona:**\n"
     "1️⃣ Presioná **💠 Abrir Foco Donor**.\n"
-    "2️⃣ Elegí qué querés que se craftee con tu foco. Hay un menú por bioma "
-    "(Thetford, Lymhurst, Bridgewatch, Martlock y Fort Sterling) y podés elegir ítems de varios.\n"
+    "2️⃣ Elegí qué querés que se craftee o refine con tu foco. Hay un menú por bioma "
+    "(Thetford, Lymhurst, Bridgewatch, Martlock y Fort Sterling) y podés elegir ítems de varios. "
+    "Para **refinamiento** elegí el material de cada ciudad (Metal Bar, Cloth, Stone Block, Leather o Planks).\n"
     "3️⃣ Presioná **Continuar** y escribí cuánto foco donás (ej: 30000 o 30k).\n"
     "4️⃣ Se abre un ticket privado por cada ciudad que elegiste y se etiqueta a su rol **Crafter**.\n"
     "5️⃣ Un Staff revisa la donación y la aprueba o rechaza.\n\n"
-    "📝 Con **Cargar specs** (acá o en tu ticket) guardás la spec de crafteo de tus armas, armaduras y off-hands en la web de Smogg.\n\n"
+    "📝 Con **Cargar specs** (acá o en tu ticket) guardás la spec de crafteo de tus armas, armaduras y off-hands, "
+    "y la de refinamiento (T4 a T8) de cada material, en la web de Smogg.\n\n"
     f"🎰 **Por cada donación aprobada recibís tiradas del Wujupón (hasta {FOCO_SPINS_MAX}).**"
 )
 # Bioma (ciudad) -> (rol Crafter que se etiqueta, ítems que se craftean ahí)
 FOCO_BIOMES = {
     "Thetford": (1577816302956060834, ["Nature Staff", "Mace", "Fire Staff", "Leather Jacket", "Cloth Cowl", "War Gloves",
-                                       "Shapeshifter Staffs", "Gathering Tools", "Gathering Gear", "Food"]),
-    "Lymhurst": (1577815833122439260, ["Sword", "Bow", "Arcane Staff", "Leather Hood", "Leather Shoes"]),
-    "Bridgewatch": (1577816001788252273, ["Crossbow", "Dagger", "Cursed Staff", "Plate Armor", "Cloth Sandals"]),
-    "Martlock": (1577816022814163085, ["Axe", "Quarterstaff", "Frost Staff", "Plate Boots", "Off-hands"]),
-    "Fort Sterling": (1577816373541998682, ["Hammer", "Spear", "Holy Staff", "Plate Helmet", "Cloth Robe"]),
+                                       "Shapeshifter Staffs", "Gathering Tools", "Gathering Gear", "Food", "Metal Bar"]),
+    "Lymhurst": (1577815833122439260, ["Sword", "Bow", "Arcane Staff", "Leather Hood", "Leather Shoes", "Cloth"]),
+    "Bridgewatch": (1577816001788252273, ["Crossbow", "Dagger", "Cursed Staff", "Plate Armor", "Cloth Sandals", "Stone Block"]),
+    "Martlock": (1577816022814163085, ["Axe", "Quarterstaff", "Frost Staff", "Plate Boots", "Off-hands", "Leather"]),
+    "Fort Sterling": (1577816373541998682, ["Hammer", "Spear", "Holy Staff", "Plate Helmet", "Cloth Robe", "Planks"]),
 }
 # Ciudad -> categoría de Discord donde se crea su ticket (un canal por ciudad elegida)
 FOCO_CITY_CATEGORY_IDS = {
@@ -2705,8 +2707,8 @@ class FocoItemsView(discord.ui.LayoutView):
         self.chosen: dict = {b: [it for it in its if it in pre] for b, (_r, its) in FOCO_BIOMES.items() if pre.intersection(its)}
         # Components v2: permite un menú por bioma + el botón (el View clásico tiene máx. 5 filas).
         self.add_item(discord.ui.TextDisplay(
-            "**¿Qué querés craftear con tu foco?**\n"
-            "Elegí ítems en uno o varios biomas y presioná **Continuar**. "
+            "**¿Qué querés craftear o refinar con tu foco?**\n"
+            "Elegí ítems o materiales en uno o varios biomas y presioná **Continuar**. "
             "Se va a etiquetar al rol Crafter de cada bioma elegido."))
         for biome in FOCO_BIOMES:
             self.add_item(discord.ui.ActionRow(FocoItemSelect(self, biome)))
@@ -3023,7 +3025,8 @@ class FocoSpecsPickView(discord.ui.View):
         super().__init__(timeout=300)
         self.member, self.current, self.channel = member, current, channel
         groups = ([("un ítem", items)] if items else
-                  [("un arma", list(_foco_db.WEAPON_MAIN)), ("una armadura u off-hand", list(_foco_db.ARMOR_MAIN) + list(_foco_db.OFFHAND_MAIN))])
+                  [("un arma", list(_foco_db.WEAPON_MAIN)), ("una armadura u off-hand", list(_foco_db.ARMOR_MAIN) + list(_foco_db.OFFHAND_MAIN)),
+                   ("un material de refinamiento", list(_foco_db.REFINE_MAIN))])
         for name, its in groups:
             options = [discord.SelectOption(label=w, value=w, description=f"Rama main: {_foco_db.SPEC_ITEMS[w][1]}"
                                             + (f" · ahora {current[_foco_db.SPEC_ITEMS[w][0]]}" if _foco_db.SPEC_ITEMS[w][0] in current else ""))
@@ -3205,12 +3208,12 @@ class FocoTicketActionView(discord.ui.View):
         info = parse_foco_topic(getattr(interaction.channel, "topic", None))
         weapons = _foco_db.weapons_of(foco_items_of_topic(info))
         if not weapons or not info.get("uid"):
-            return await respond_ephemeral(interaction, "❌ Este ticket no tiene armas, armaduras ni off-hands para cargar spec.")
+            return await respond_ephemeral(interaction, "❌ Este ticket no tiene armas, armaduras, off-hands ni materiales para cargar spec.")
         member = interaction.guild.get_member(int(info["uid"])) or interaction.user
         current = await asyncio.to_thread(_foco_db.get_specs, DB_PATH, member.id)
         if len(weapons) > 1:   # se carga de a una arma o armadura: primero se elige cuál
             return await interaction.response.send_message(
-                "¿De qué arma, armadura u off-hand querés cargar la spec?", ephemeral=True,
+                "¿De qué arma, armadura, off-hand o material querés cargar la spec?", ephemeral=True,
                 view=FocoSpecsPickView(member, current, items=weapons, channel=interaction.channel))
         await interaction.response.send_modal(FocoSpecsModal(member, weapons, current, channel=interaction.channel))
 
@@ -3312,7 +3315,7 @@ class FocoPanelView(discord.ui.View):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await respond_ephemeral(interaction, "❌ Solo disponible en el servidor.")
         current = await asyncio.to_thread(_foco_db.get_specs, DB_PATH, interaction.user.id)
-        await interaction.response.send_message("¿De qué arma, armadura u off-hand querés cargar la spec?",
+        await interaction.response.send_message("¿De qué arma, armadura, off-hand o material querés cargar la spec?",
                                                 view=FocoSpecsPickView(interaction.user, current), ephemeral=True)
 
 # Limpieza si borran el canal manualmente (por si acaso)
