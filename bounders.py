@@ -95,43 +95,6 @@ def signup_block(roles: Set[int]) -> Optional[str]:
 APPROVED_MIN_DAYS = 20              # antigüedad mínima en Smogg/Smogged (sin cortes)
 APPROVED_WEEKS = 4                  # asistencia a CTA de las últimas 4 semanas
 
-# /etiquetados: cuánto historial del canal se lee como máximo.
-TAGS_DEFAULT_MSGS = 1000
-TAGS_MAX_MSGS = 10000
-# Grupos de /etiquetados, en el orden en que se muestran.
-TAG_BUCKETS = (("ambos", "Miembro + Monastery"), ("solo_monastery", "Solo Monastery"),
-               ("solo_miembro", "Solo Miembro"), ("ninguno", "Sin Miembro ni Monastery"),
-               ("fuera", "Ya no están en el servidor"))
-
-
-def count_tags(messages) -> Dict[int, int]:
-    """Cuántos mensajes etiquetan a cada usuario (dos tags en el mismo mensaje cuentan una vez)."""
-    out: Dict[int, int] = {}
-    for m in messages:
-        for uid in set(getattr(m, "raw_mentions", None) or []):
-            out[uid] = out.get(uid, 0) + 1
-    return out
-
-
-def tag_bucket(roles: Optional[Set[int]]) -> str:
-    """Grupo de /etiquetados según los roles (None = ya no está en el servidor)."""
-    if roles is None:
-        return "fuera"
-    mi, mo = ROLE_MIEMBRO in roles, ROLE_MONASTERY in roles
-    return "ambos" if mi and mo else "solo_monastery" if mo else "solo_miembro" if mi else "ninguno"
-
-
-def classify_tags(counts: Dict[int, int], roles_of) -> Dict[str, List[int]]:
-    """Reparte a los etiquetados en los grupos de TAG_BUCKETS. `roles_of(uid)` → set de roles, None si se fue,
-    o False si es un bot (no cuenta). Cada lista va de más a menos etiquetado."""
-    out: Dict[str, List[int]] = {k: [] for k, _ in TAG_BUCKETS}
-    for uid in sorted(counts, key=lambda u: (-counts[u], u)):
-        roles = roles_of(uid)
-        if roles is False:
-            continue
-        out[tag_bucket(roles)].append(uid)
-    return out
-
 
 APPROVED_CTA_FACTOR = 1.5          # 50% más que el mínimo de /actividad (7 por semana → 10,5)
 
@@ -2195,89 +2158,6 @@ class BoundersCog(commands.Cog):
             embeds.append(e)
         if len(embeds) > 1:
             await interaction.followup.send(embed=embeds[0], view=PagedView(embeds, owner_id=interaction.user.id), ephemeral=True)
-        else:
-            await interaction.followup.send(embed=embeds[0], ephemeral=True)
-
-    # ============================================================
-    # /etiquetados: a quiénes se etiqueta en un canal y con qué roles
-    # ============================================================
-    async def _read_tags(self, canal, dias: Optional[int], mensajes: int):
-        """Lee el historial del canal (los más nuevos primero) y devuelve (conteo por usuario, mensajes leídos, mensajes por usuario)."""
-        after = bdb.now_dt() - timedelta(days=dias) if dias else None
-        msgs, by_user = [], {}
-        kw = {"limit": mensajes}
-        if after is not None:
-            kw["after"], kw["oldest_first"] = after, False
-        async for m in canal.history(**kw):
-            msgs.append(m)
-            for uid in set(getattr(m, "raw_mentions", None) or []):
-                by_user.setdefault(uid, []).append(m)
-        return count_tags(msgs), len(msgs), by_user
-
-    @app_commands.command(name="etiquetados", description="(Officer/Reclutador) Cuenta a los etiquetados de un canal por rol Miembro / Monastery")
-    @app_commands.describe(canal="Canal a leer (por defecto, este)", dias="Solo los últimos N días (por defecto, todo lo que alcance)",
-                           mensajes=f"Cuántos mensajes leer como máximo (por defecto {TAGS_DEFAULT_MSGS}, tope {TAGS_MAX_MSGS})",
-                           persona="Ver solo a esta persona: cuántas veces la etiquetaron en el canal")
-    async def etiquetados(self, interaction: discord.Interaction, canal: Optional[discord.TextChannel] = None,
-                          dias: Optional[app_commands.Range[int, 1, 3650]] = None,
-                          mensajes: Optional[app_commands.Range[int, 1, TAGS_MAX_MSGS]] = None,
-                          persona: Optional[discord.Member] = None):
-        u = interaction.user
-        if not (self.is_admin(u) or role_ids(u) & {ROLE_OFFICER, ROLE_RECLUTADOR}):
-            return await _say(interaction, "❌ Solo Officer / Reclutador.")
-        canal = canal or interaction.channel
-        if canal is None or not hasattr(canal, "history"):
-            return await _say(interaction, "❌ Elegí un canal de texto.")
-        await interaction.response.defer(ephemeral=True)
-        n_max = int(mensajes or TAGS_DEFAULT_MSGS)
-        try:
-            counts, leidos, by_user = await self._read_tags(canal, dias, n_max)
-        except discord.Forbidden:
-            return await _say(interaction, f"❌ No puedo leer el historial de {canal.mention} (le falta al bot «Leer el historial de mensajes»).")
-        except Exception as exc:
-            traceback.print_exc()
-            return await _say(interaction, f"❌ No pude leer {canal.mention}: {exc}")
-        alcance = (f"{leidos} mensajes" + (f" de los últimos {dias} días" if dias else "")
-                   + (f" (llegó al tope de {n_max}: puede haber más viejos)" if leidos >= n_max else ""))
-        guild = interaction.guild
-
-        if persona is not None:
-            veces = counts.get(persona.id, 0)
-            label = dict(TAG_BUCKETS)[tag_bucket(role_ids(persona))]
-            lines = [f"🏷️ {persona.mention} fue etiquetado/a **{veces}** {'vez' if veces == 1 else 'veces'} en {canal.mention}.",
-                     f"Rol: {label}", f"Leí {alcance}."]
-            ult = by_user.get(persona.id, [])[:5]
-            if ult:
-                lines.append("Últimas: " + " · ".join(
-                    f"[<t:{int(m.created_at.timestamp())}:d>]({m.jump_url})" if getattr(m, "created_at", None) else f"[mensaje]({m.jump_url})"
-                    for m in ult))
-            return await interaction.followup.send(embed=discord.Embed(title="Etiquetas de una persona", color=GOLD,
-                                                                       description="\n".join(lines)), ephemeral=True)
-
-        def roles_of(uid):
-            m = guild.get_member(uid) if guild else None
-            if m is None:
-                return None
-            return False if m.bot else role_ids(m)
-
-        groups = classify_tags(counts, roles_of)
-        total = sum(len(v) for v in groups.values())
-        resumen = [f"Canal {canal.mention} · leí {alcance}.", f"👥 **{total}** personas etiquetadas (sin bots).", ""]
-        resumen += [f"• {label}: **{len(groups[k])}**" for k, label in TAG_BUCKETS]
-        resumen += ["", f"Con Miembro (con o sin Monastery): **{len(groups['ambos']) + len(groups['solo_miembro'])}** · "
-                        f"con Monastery: **{len(groups['ambos']) + len(groups['solo_monastery'])}**"]
-        embeds = [discord.Embed(title="Etiquetados por rol", color=GOLD, description="\n".join(resumen))]
-        from paging import PagedView, chunk
-        for k, label in TAG_BUCKETS:
-            for n, page in enumerate(chunk(groups[k], 25), start=1):
-                body = "\n".join(f"<@{uid}> · {counts[uid]}×" for uid in page)
-                pages = (len(groups[k]) + 24) // 25
-                embeds.append(discord.Embed(title=f"{label} ({len(groups[k])})" + (f" · {n}/{pages}" if pages > 1 else ""),
-                                            color=GOLD, description=body))
-        if len(embeds) > 1:
-            for i, e in enumerate(embeds, start=1):
-                e.set_footer(text=f"Página {i}/{len(embeds)}")
-            await interaction.followup.send(embed=embeds[0], view=PagedView(embeds, owner_id=u.id), ephemeral=True)
         else:
             await interaction.followup.send(embed=embeds[0], ephemeral=True)
 
