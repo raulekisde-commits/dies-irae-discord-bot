@@ -183,6 +183,7 @@ class Movement:
     player: str
     reason: str
     amount: int          # con signo: Deposit +, Withdrawal −
+    src: str = ""        # archivo de origen (log de Smogg / de Smogged): las repeticiones se cuentan por archivo
 
     @property
     def day(self) -> str:
@@ -255,8 +256,9 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
                      only_day: Optional[str] = None, before_day: Optional[str] = None,
                      skip_days: Optional[set] = None) -> ImportResult:
     """Carga cada movimiento al balance de embo de quien tiene ese personaje registrado (name_to_user: nick casefold -> discord_id).
-    Cada movimiento se identifica por fecha+jugador+motivo+cantidad (+ cuántas veces se repite igual en el archivo), así subir
-    el mismo archivo dos veces, o el mismo día por el import histórico y por el diario, no lo carga de nuevo.
+    Cada movimiento se identifica por fecha+jugador+motivo+cantidad (+ cuántas veces se repite igual en su archivo), así subir
+    el mismo archivo dos veces, el mismo log en los dos adjuntos, o el mismo día por el import histórico y por el diario,
+    no lo carga de nuevo.
     Con only_day ("YYYY-MM-DD") se ignoran las filas de otros días; con before_day, las de ese día en adelante;
     con skip_days, las de esos días (ya cargados), que se informan en already_days.
     Todo en una sola transacción."""
@@ -275,7 +277,7 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
                 res.rows += 1
                 res.days.add(m.day)
                 base = f"{m.when}|{m.player.casefold()}|{m.reason.casefold()}|{m.amount}"
-                seen[base] = seen.get(base, 0) + 1
+                n = seen[(m.src, base)] = seen.get((m.src, base), 0) + 1
                 uid = name_to_user.get(m.player.casefold())
                 if uid is None:
                     nf = res.not_found.setdefault(m.player, [0, 0])
@@ -283,7 +285,7 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
                     nf[1] += m.amount
                     continue
                 ch = tx_apply(conn, user_id=uid, mode="add" if m.amount > 0 else "remove", amount=abs(m.amount), actor_id=actor_id,
-                              request_key=f"embomov:{base}|{seen[base]}", reason=f"{m.reason or 'Movimiento'} {m.when} ({m.player})",
+                              request_key=f"embomov:{base}|{n}", reason=f"{m.reason or 'Movimiento'} {m.when} ({m.player})",
                               kind=kind)
                 if ch.duplicate:
                     res.duplicates += 1
