@@ -4935,6 +4935,19 @@ def _cta_parse_dt(value: str) -> datetime:
 
 
 CTA_NO_TIMER_CLOSE = datetime(9999, 1, 1, tzinfo=timezone.utc)   # /cta sin tiempo: closes_at queda acá hasta que se cierra con el botón
+CTA_RESET_ARCHIVE_MINUTES = 10080      # /reset dura más de un día: su hilo se archiva a los 7 días (el de /cta, a las 24 h)
+
+
+def cta_is_reset(run: Optional[dict]) -> bool:
+    """True si la CTA se publicó con /reset (es una CTA normal, fijada en el canal donde se mandó y de varios días)."""
+    try:
+        return bool(run) and bool(json.loads(run.get("snapshot_json") or "{}").get("reset"))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def cta_thread_archive_minutes(run: Optional[dict]) -> int:
+    return CTA_RESET_ARCHIVE_MINUTES if cta_is_reset(run) else 1440
 
 
 def cta_has_timer(run) -> bool:
@@ -6668,6 +6681,26 @@ async def cta_delete_message(run: dict) -> bool:
     return ok
 
 
+async def cta_reset_pin(message, run_id: int) -> None:
+    """Fija el panel de un /reset. Sin permiso «Gestionar mensajes» el reset sigue igual, solo sin fijar."""
+    try:
+        await message.pin(reason=f"/reset CTA #{run_id}")
+    except Exception as exc:
+        print(f"CTA #{run_id}: no pude fijar el panel del /reset: {exc!r}")
+
+
+async def cta_reset_unpin(run: dict) -> None:
+    """Al cerrar un /reset se desfija su panel (al cancelarlo el panel se borra y el fijado se va con él)."""
+    mid = run.get("panel_head_id") or run.get("message_id")
+    channel = bot.get_channel(int(run["channel_id"])) if run.get("channel_id") else None
+    if not mid or channel is None or not hasattr(channel, "get_partial_message"):
+        return
+    try:
+        await channel.get_partial_message(int(mid)).unpin(reason=f"/reset CTA #{run['id']} cerrada")
+    except Exception as exc:
+        print(f"CTA #{run['id']}: no pude desfijar el panel del /reset: {exc!r}")
+
+
 async def cta_ask_final(interaction: discord.Interaction, run_id: Optional[int], state: str):
     run = cta_run_get(run_id) if run_id else None
     own_content = bool(run) and run.get("kind") == "content" and int(run["created_by"]) == interaction.user.id     # quien lanzó el /content
@@ -6742,6 +6775,8 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
     if not is_content:
         cta_spawn(cta_post_loot_file(run))                # loot mezclado de los recolectores, unos minutos después
     await cta_delete_thread(run)                          # el hilo donde se anotaron se borra al cerrar la CTA
+    if cta_is_reset(run):
+        await cta_reset_unpin(run)
     try:
         await cta_refresh_board(run_id)
     except Exception as exc:
@@ -7079,7 +7114,7 @@ async def cta_ensure_thread_and_board(run_id: int):
         if channel is not None and hasattr(channel, "get_partial_message"):
             try:
                 thread = await channel.get_partial_message(int(run["message_id"])).create_thread(
-                    name=cta_run_title(run)[:100], auto_archive_duration=1440)
+                    name=cta_run_title(run)[:100], auto_archive_duration=cta_thread_archive_minutes(run))
                 db_execute("UPDATE cta_runs SET thread_id=? WHERE id=?", (thread.id, run_id))
             except (discord.Forbidden, discord.HTTPException) as exc:
                 print(f"CTA #{run_id}: no pude crear el hilo al recuperar: {exc}")
@@ -9216,7 +9251,7 @@ bot.cta_build_viewer = wb_show_build          # lo usa bounders.py (no puede imp
 
 async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_override: Optional[str], creator_id: int, *, scheduled: bool = False,
                       kind: str = "cta", channel=None, lock_p34: bool = False, dps_last: bool = False,
-                      locked_parties=()):
+                      locked_parties=(), reset: bool = False):
     """Publica la CTA en el canal fijo de CTA, o en `channel` si se pasa (el /content va donde se mandó el comando). Devuelve (run_id, error_text)."""
     channel_id = channel.id if channel is not None else bs.get("content") if kind == "content" else bs.get("cta")
     channel = channel or guild.get_channel(channel_id)
@@ -9236,6 +9271,8 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
     snapshot["lock_p34"], snapshot["dps_last"] = bool(lock_p34), bool(dps_last)
     snapshot["locked_parties"] = sorted({int(p) for p in locked_parties})
     snapshot["reserve_msgs"] = CTA_PANEL_MESSAGES if kind == "cta" else 0
+    if reset:
+        snapshot["reset"] = True
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         cur = conn.execute("INSERT INTO cta_runs(guild_id,composition_id,composition_name,snapshot_json,channel_id,created_by,created_at,closes_at,status,track,title,kind) VALUES (?,?,?,?,?,?,?,?, 'open', 1, ?, ?)",
                            (guild.id, comp["id"], comp["name"], json.dumps(snapshot, ensure_ascii=False), channel.id, creator_id, now.isoformat(), close_at.isoformat(), title,
@@ -9257,8 +9294,10 @@ async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_over
             message = await channel.send(content="@everyone @here" if scheduled else None, embeds=groups[0], view=CTAPanelView(run_id=run_id),
                                          allowed_mentions=pings)
         db_execute("UPDATE cta_runs SET message_id=? WHERE id=?", (message.id, run_id))
-        thread = await message.create_thread(name=title[:100], auto_archive_duration=1440)
+        thread = await message.create_thread(name=title[:100], auto_archive_duration=cta_thread_archive_minutes(run))
         db_execute("UPDATE cta_runs SET thread_id=? WHERE id=?", (thread.id, run_id))
+        if reset:                                  # /reset: el panel queda fijado en el canal hasta que se cierra o se cancela
+            await cta_reset_pin(head or message, run_id)
         await thread.send(cta_instructions_text(cta_run_get(run_id), len(snapshot["slots"])), allowed_mentions=CTA_NO_PINGS)
         await thread.send(cta_commands_text(cta_run_get(run_id)), allowed_mentions=CTA_NO_PINGS)
         await cta_refresh_board(run_id)
@@ -9384,6 +9423,52 @@ async def cta_only_name_autocomplete(interaction: discord.Interaction, current: 
 
 
 cta_command.autocomplete("nombre")(cta_only_name_autocomplete)
+
+
+@bot.tree.command(name="reset", description="Publicar una CTA de reset en este canal: queda fijada y puede durar más de un día", guild=GUILD_OBJ)
+@app_commands.describe(nombre="Nombre de la composición",
+                       titulo="Título (opcional). Por defecto: fecha y hora UTC redondeada de publicación, ej. CTA 31/10 22 UTC",
+                       cerrar_parties="Parties cerradas hasta que las demás estén completas, ej: 4,5 (se abren antes con !abrirparties)",
+                       dps_al_final="true = en la Party 3 y 4 los DPS se habilitan cuando el resto de roles de esas parties está completo")
+async def reset_command(interaction: discord.Interaction, nombre: str, titulo: Optional[str] = None,
+                        cerrar_parties: Optional[str] = None, dps_al_final: bool = False):
+    """Igual que /cta (inscripción, split, stats, loot del recolector desde que cierra la inscripción, log final a la web al
+    cerrarla), pero se publica en el canal donde se manda, el panel queda fijado y el hilo dura 7 días."""
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        return await interaction.response.send_message("Este comando solo funciona dentro del servidor.", ephemeral=True)
+    if not is_cta_manager(interaction.user):
+        return await interaction.response.send_message("No tenés permisos para iniciar un reset (solo Staff, Caller y Council).", ephemeral=True)
+    if not isinstance(interaction.channel, discord.TextChannel):
+        return await interaction.response.send_message("Usá `/reset` en un canal de texto (no en un hilo).", ephemeral=True)
+    if titulo and len(" ".join(titulo.split())) > 80:
+        return await interaction.response.send_message("❌ El título puede tener hasta 80 caracteres.", ephemeral=True)
+    comp, err = cta_pick_composition(interaction.guild_id, nombre, interaction.user.id)
+    if comp is None:
+        return await interaction.response.send_message(err, ephemeral=True)
+    if comp.get("content"):
+        return await interaction.response.send_message(f"**{comp['name']}** es una composición de content: publicala con `/content`.", ephemeral=True)
+    try:
+        locked = cu.parse_parties(cerrar_parties)
+    except ValueError as exc:
+        return await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+    comp_parties = {int(sl["party_no"]) for sl in comp["slots"]}
+    if any(p not in comp_parties for p in locked):
+        return await interaction.response.send_message(
+            f"❌ La composición solo tiene las parties {', '.join(str(p) for p in sorted(comp_parties))}.", ephemeral=True)
+    if locked and comp_parties <= set(locked):
+        return await interaction.response.send_message("❌ Tiene que quedar al menos una party abierta.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    run_id, err = await cta_publish(interaction.guild, comp, CTA_DEFAULT_MINUTES, titulo, interaction.user.id,
+                                    channel=interaction.channel, dps_last=dps_al_final, locked_parties=locked, reset=True)
+    if err:
+        return await interaction.followup.send(err, ephemeral=True)
+    run = cta_run_get(run_id)
+    cta_audit(interaction.guild_id, interaction.user.id, "reset_created", run_id, f"composition={comp['name']}; channel={interaction.channel.id}")
+    await interaction.followup.send(f"✅ Reset **{cta_run_title(run)}** publicado y fijado en {interaction.channel.mention}. "
+                                    "El loot del recolector se empieza a juntar cuando cerrás la inscripción.", ephemeral=True)
+
+
+reset_command.autocomplete("nombre")(cta_only_name_autocomplete)
 
 
 def is_content_manager(member) -> bool:
@@ -9651,7 +9736,7 @@ async def cta_remind_unclosed():
         if not run:
             continue
         age = (now - _cta_parse_dt(run["created_at"])).total_seconds()
-        if age < CTA_CLOSE_REMINDER_SECONDS:
+        if age < CTA_CLOSE_REMINDER_SECONDS or cta_is_reset(run):     # /reset dura más de un día: sin MD de recordatorio
             continue
         with sqlite3.connect(DB_PATH, timeout=30) as conn:      # se reclama antes de mandar: nunca dos MD por la misma CTA
             claimed = conn.execute("UPDATE cta_runs SET close_reminded=1 WHERE id=? AND close_reminded IS NULL", (int(run["id"]),)).rowcount
