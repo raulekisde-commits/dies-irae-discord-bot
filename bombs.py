@@ -3,7 +3,7 @@
 - Staff, Reclutador y Council: /bomb agregar, /bomb sacar (también el caller, solo en su bomb) (dan / quitan el rol y queda quién lo hizo) y /bomb cargar
   (anota en la lista a quienes ya tienen el rol de la bomb pero no fueron agregados con el comando).
 - /bomb listar: lo anterior y además el caller de cualquier bomb.
-- /bomb stats (cualquiera): stats de la bomb (winrate, kills, muertes, asistencias, KDA, tops). /top bomb: las bombs por KDA.
+- /bomb stats (cualquiera): stats de la bomb (winrate, kills, muertes, KDA, tops). /top bomb: las bombs por KDA.
   Mismas reglas que la web (statsweb.bomb_stats): cuentan las peleas de las CTA en que cada uno se anotó como Bomb con esa bomb.
 - Agregar o cargar también da el rol común de bomb (BOMB_COMMON_ROLE_ID) a todos los integrantes, sea cual sea su bomb;
   sacar a alguien que no queda en ninguna otra bomb le quita el rol común."""
@@ -123,14 +123,12 @@ def stats_embed(b: dict) -> "discord.Embed":
             f"Integrantes: **{b.get('members', 0)}** · CTA con la bomb: **{b.get('ctas', 0)}** · anotados: **{b.get('signups', 0)}**"]
     emb.description = "\n".join(head)
     emb.add_field(name="🏆 Winrate", value=f"**{_pct(w, n)}**\n{w} ganadas · {n - w} perdidas" if n else "Sin peleas con resultado")
-    emb.add_field(name="⚔️ KDA", value=f"**{float(b.get('kda') or 0):.2f}**\n(kills + asistencias) / muertes")
+    emb.add_field(name="⚔️ KDA", value=f"**{float(b.get('kda') or 0):.2f}**\nkills / muertes")
     emb.add_field(name="🩸 Peleas", value=f"**{n}**")
     emb.add_field(name="🗡️ Kills", value=f"**{b.get('kills', 0)}**" + (f"\n{b.get('kills_fight', 0)} por pelea" if n else ""))
     emb.add_field(name="💀 Muertes", value=f"**{b.get('deaths', 0)}**" + (f"\n{b.get('deaths_fight', 0)} por pelea" if n else ""))
-    emb.add_field(name="✨ Asistencias", value=f"**{b.get('assists', 0)}**")
     emb.add_field(name="⚠️ Muertes en el 1er engage", value=f"**{b.get('first5', 0)}**")
     emb.add_field(name="🔝 Top kills", value=_top_text(b.get("top_kills"), "kills"), inline=False)
-    emb.add_field(name="✨ Top asistencias", value=_top_text(b.get("top_assists"), "asist."), inline=False)
     emb.add_field(name="📈 Top KDA (3+ peleas)", value=_top_text(b.get("top_kda"), "KDA"), inline=False)
     emb.add_field(name="💀 Top muertes", value=_top_text(b.get("top_deaths"), "muertes"), inline=False)
     members = b.get("member_names") or []
@@ -152,7 +150,7 @@ def top_lines(rows: List[dict]) -> List[str]:
             out.append(f"`{i}.` **{_esc(b['name'])}** — sin peleas todavía · {b.get('members', 0)} integrantes")
             continue
         out.append(f"`{i}.` **{_esc(b['name'])}** — KDA **{float(b.get('kda') or 0):.2f}** · WR {_pct(w, n)} ({w}/{n}) · "
-                   f"{b.get('kills', 0)} K / {b.get('deaths', 0)} M / {b.get('assists', 0)} A")
+                   f"{b.get('kills', 0)} kills / {b.get('deaths', 0)} muertes")
     return out
 
 
@@ -397,7 +395,7 @@ class BombsCog(commands.Cog):
         names = {m.id: m.display_name for m in getattr(guild, "members", []) if not getattr(m, "bot", False)}
         return await asyncio.to_thread(statsweb.bomb_stats, self.db_path, guild.id, names)
 
-    @bomb_g.command(name="stats", description="Stats de una bomb: winrate, kills, muertes, asistencias, KDA y tops")
+    @bomb_g.command(name="stats", description="Stats de una bomb: winrate, kills, muertes, KDA y tops")
     @app_commands.describe(bomb="La bomb")
     async def stats(self, interaction: discord.Interaction, bomb: str):
         b = await self._bomb(interaction, bomb)
@@ -427,7 +425,7 @@ class BombsCog(commands.Cog):
         for n, page in enumerate(_chunks(lines, 3800) or [""], start=1):
             emb = discord.Embed(title="💣 Top bombs — por KDA", color=discord.Color.red(),
                                 description=page or "No hay bombs creadas. El Council las crea con `/bomb crear`.")
-            emb.set_footer(text="KDA = (kills + asistencias) / muertes · cuentan las CTA en que se anotaron como Bomb con esa bomb · "
+            emb.set_footer(text="KDA = kills / muertes (sin asistencias) · cuentan las CTA en que se anotaron como Bomb con esa bomb · "
                                 "/bomb stats para ver una")
             embeds.append(emb)
         await interaction.followup.send(embed=embeds[0], allowed_mentions=NO_MENTIONS)

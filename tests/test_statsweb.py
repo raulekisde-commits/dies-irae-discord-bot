@@ -126,12 +126,12 @@ class StatsWebTests(unittest.TestCase):
         self.assertIsNone(statsweb.winrate_text({"wins": 0, "fights": 0}))
         bomb = p["bombs"][0]
         self.assertEqual((bomb["name"], bomb["signups"], bomb["fights"], bomb["wins"]), ("Bomb A", 1, 1, 1))
-        self.assertEqual((bomb["kills"], bomb["deaths"], bomb["assists"], bomb["first5"], bomb["kda"]), (4, 0, 3, 0, 7.0))
+        self.assertEqual((bomb["kills"], bomb["deaths"], bomb["assists"], bomb["first5"], bomb["kda"]), (4, 0, 3, 0, 4.0))
         self.assertEqual(bomb["top_kills"], [["Alice", 4]])
         self.assertEqual(bomb["top_deaths"], [])
         self.assertEqual((bomb["caller"], bomb["member_names"], bomb["ctas"]), ("Alice", ["Alice"], 1))
         self.assertEqual((bomb["kills_fight"], bomb["deaths_fight"]), (4.0, 0.0))
-        self.assertEqual(bomb["top_assists"], [["Alice", 3]])
+        self.assertNotIn("top_assists", bomb)                          # sin asistencias: la API las trae mal
         self.assertEqual(bomb["top_kda"], [])                          # 1 pelea: menos de MIN_FIGHTS_KDA
         self.assertEqual(bomb["players"], [["Alice", 1, 1, 1, 4, 0, 3, 0]])
         # el bot (/bomb stats y /top bomb) calcula lo mismo que la web
@@ -140,7 +140,7 @@ class StatsWebTests(unittest.TestCase):
         emb = bombs.stats_embed(bomb)
         self.assertIn("Bomb A", emb.title)
         text = emb.description + " ".join(f[1] for f in emb.fields)
-        self.assertIn("100%", text); self.assertIn("7.00", text); self.assertIn("Alice", text)
+        self.assertIn("100%", text); self.assertIn("4.00", text); self.assertIn("Alice", text)
         lines = bombs.top_lines([{"name": "Vacía", "members": 2}, bomb, {**bomb, "name": "Mejor", "kda": 9.5}])
         self.assertTrue(lines[0].startswith("`1.` **Mejor**") and "KDA **9.50**" in lines[0])
         self.assertIn("**Bomb A**", lines[1]); self.assertIn("sin peleas", lines[2])

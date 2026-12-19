@@ -385,21 +385,21 @@ def _bombs(conn, bomb_list: List[dict], bomb_ids: Dict[int, List[int]], fights: 
                     pk[k] += f[k]
         rank = lambda key: sorted(per.items(), key=lambda x: (-key(x[1]), label[x[0]]))
         top = lambda k: [[label[u], v[k]] for u, v in rank(lambda v: v[k]) if v[k] > 0][:TOP_BOMB]
-        kda_of = lambda v: round((v["kills"] + v["assists"]) / max(v["deaths"], 1), 2)
+        kda_of = lambda v: round(v["kills"] / max(v["deaths"], 1), 2)   # sin asistencias: la API las trae mal
         n_fights = len(battles)
         mem = sorted((names[u] for u in in_bomb.get(bid, []) if names.get(u)), key=str.casefold)
         out.append({"name": b["name"], "members": int(b.get("n") or 0), "signups": len(sg), "ctas": len({c for c, _u in sg}),
                     "fights": n_fights, "wins": sum(1 for w in battles.values() if w), **tot,
-                    "kda": round((tot["kills"] + tot["assists"]) / max(tot["deaths"], 1), 2),
+                    "kda": round(tot["kills"] / max(tot["deaths"], 1), 2),
                     "kills_fight": round(tot["kills"] / n_fights, 2) if n_fights else 0,
                     "deaths_fight": round(tot["deaths"] / n_fights, 2) if n_fights else 0,
                     "caller": names.get(int(b["caller_id"])) if b.get("caller_id") else None,
                     "member_names": mem[:60],
-                    "top_kills": top("kills"), "top_deaths": top("deaths"), "top_assists": top("assists"),
+                    "top_kills": top("kills"), "top_deaths": top("deaths"),
                     "top_kda": [[label[u], kda_of(v)] for u, v in rank(kda_of) if v["fights"] >= MIN_FIGHTS_KDA][:TOP_BOMB],
                     # [nombre, CTA anotado, peleas, ganadas, kills, muertes, asistencias, muertes en el 1er engage]
                     "players": [[label[u], v["ctas"], v["fights"], v["wins"], v["kills"], v["deaths"], v["assists"], v["first5"]]
-                                for u, v in rank(lambda v: (v["kills"] + v["assists"]) * 1000 + v["fights"])][:60]})
+                                for u, v in rank(lambda v: v["kills"] * 1000 + v["fights"])][:60]})
     return out
 
 
