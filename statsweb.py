@@ -216,7 +216,8 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                       "created_at": _iso(r["created_at"]), "hasta": _iso(r["hasta"])}
                      for r in conn.execute("SELECT id, user_id, texto, dias, created_at, hasta FROM ausencias WHERE guild_id=?", (guild_id,))
                      if int(r["user_id"]) in regs] if _has(conn, "ausencias") else []
-        bomb_stats = _bombs(conn, bomb_list, bomb_ids, fights, {uid: members[uid].get("name") or regs[uid][0].char_name for uid in uids})
+        bomb_stats = _bombs(conn, bomb_list, bomb_ids, fights, {uid: members[uid].get("name") or regs[uid][0].char_name for uid in uids},
+                            {uid: info.get("name") for uid, info in members.items() if info.get("name")})
     finally:
         conn.close()
     return {"players": players, "warnings": warnings, "ausencias": ausencias, "bombs": bomb_stats}
@@ -226,6 +227,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
 # Pelea ganada = la alianza de Smogg terminó la batalla con más kills que muertes (kb_battles.ally_kills / ally_deaths).
 MAX_PARTY = 4
 TOP_BOMB = 5
+MIN_FIGHTS_KDA = 3                                       # peleas mínimas para entrar al top de KDA de una bomb
 
 
 def _fights(conn, names_of: Dict[int, List[str]]) -> Dict[int, Dict[str, dict]]:
@@ -341,9 +343,11 @@ def _party_detail(by_cta: Dict[int, int], fights: Dict[str, dict]) -> List[list]
 
 
 def _bombs(conn, bomb_list: List[dict], bomb_ids: Dict[int, List[int]], fights: Dict[int, Dict[str, dict]],
-           label: Dict[int, str]) -> List[dict]:
+           label: Dict[int, str], names: Optional[Dict[int, str]] = None) -> List[dict]:
     """Stats de cada bomb: cuentan las peleas de las CTA en que el jugador se anotó como Bomb con esa bomb
-    (la que eligió; si no eligió y está en una sola, esa)."""
+    (la que eligió; si no eligió y está en una sola, esa). `names`: nombres de Discord de todo el servidor (para el caller y los
+    integrantes sin personaje); si falta, se usa `label`."""
+    names = {**(names or {}), **label}
     signups: Dict[int, set] = {}                         # bomb_id -> {(cta_id, uid)}
     if _has(conn, "cta_bombs"):
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(cta_bombs)")}
@@ -356,29 +360,91 @@ def _bombs(conn, bomb_list: List[dict], bomb_ids: Dict[int, List[int]], fights: 
             bid = int(r["bomb_id"]) if r["bomb_id"] is not None else (mine[0] if len(mine) == 1 else None)
             if bid is not None:
                 signups.setdefault(bid, set()).add((int(r["cta_id"]), uid))
+    in_bomb: Dict[int, List[int]] = {}
+    for uid, bids in bomb_ids.items():
+        for bid in bids:
+            in_bomb.setdefault(bid, []).append(uid)
     out = []
     for b in bomb_list:
         bid = int(b["id"])
         sg = signups.get(bid, set())
         tot = {"kills": 0, "deaths": 0, "assists": 0, "first5": 0}
         battles: Dict[str, bool] = {}
-        per: Dict[int, List[int]] = {}
+        per: Dict[int, dict] = {}
         for cta_id, uid in sg:
+            pk = per.setdefault(uid, {"ctas": 0, "fights": 0, "wins": 0, "kills": 0, "deaths": 0, "assists": 0, "first5": 0})
+            pk["ctas"] += 1
             for battle_id, f in fights.get(uid, {}).items():
                 if f["cta_id"] != cta_id:
                     continue
                 battles[battle_id] = f["won"]
+                pk["fights"] += 1
+                pk["wins"] += 1 if f["won"] else 0
                 for k in tot:
                     tot[k] += f[k]
-                pk = per.setdefault(uid, [0, 0])
-                pk[0] += f["kills"]
-                pk[1] += f["deaths"]
-        top = lambda i: [[label[u], v[i]] for u, v in sorted(per.items(), key=lambda x: (-x[1][i], label[x[0]])) if v[i] > 0][:TOP_BOMB]
+                    pk[k] += f[k]
+        rank = lambda key: sorted(per.items(), key=lambda x: (-key(x[1]), label[x[0]]))
+        top = lambda k: [[label[u], v[k]] for u, v in rank(lambda v: v[k]) if v[k] > 0][:TOP_BOMB]
+        kda_of = lambda v: round((v["kills"] + v["assists"]) / max(v["deaths"], 1), 2)
+        n_fights = len(battles)
+        mem = sorted((names[u] for u in in_bomb.get(bid, []) if names.get(u)), key=str.casefold)
         out.append({"name": b["name"], "members": int(b.get("n") or 0), "signups": len(sg), "ctas": len({c for c, _u in sg}),
-                    "fights": len(battles), "wins": sum(1 for w in battles.values() if w), **tot,
+                    "fights": n_fights, "wins": sum(1 for w in battles.values() if w), **tot,
                     "kda": round((tot["kills"] + tot["assists"]) / max(tot["deaths"], 1), 2),
-                    "top_kills": top(0), "top_deaths": top(1)})
+                    "kills_fight": round(tot["kills"] / n_fights, 2) if n_fights else 0,
+                    "deaths_fight": round(tot["deaths"] / n_fights, 2) if n_fights else 0,
+                    "caller": names.get(int(b["caller_id"])) if b.get("caller_id") else None,
+                    "member_names": mem[:60],
+                    "top_kills": top("kills"), "top_deaths": top("deaths"), "top_assists": top("assists"),
+                    "top_kda": [[label[u], kda_of(v)] for u, v in rank(kda_of) if v["fights"] >= MIN_FIGHTS_KDA][:TOP_BOMB],
+                    # [nombre, CTA anotado, peleas, ganadas, kills, muertes, asistencias, muertes en el 1er engage]
+                    "players": [[label[u], v["ctas"], v["fights"], v["wins"], v["kills"], v["deaths"], v["assists"], v["first5"]]
+                                for u, v in rank(lambda v: (v["kills"] + v["assists"]) * 1000 + v["fights"])][:60]})
     return out
+
+
+def bomb_stats(db_path: str, guild_id: int, names: Dict[int, str]) -> List[dict]:
+    """Stats de todas las bombs para el bot (/bomb stats y /top bomb), con las mismas reglas que la web.
+    `names`: {discord_id: nombre} de la gente que está hoy en el servidor."""
+    import alters_db
+    import bombs_db
+    import killboard_db as kb
+    import registration_db as rdb
+
+    bombs_db.init_schema(db_path)
+    bomb_list = bombs_db.list_bombs(db_path, guild_id)
+    if not bomb_list:
+        return []
+    conn = connect(db_path)
+    try:
+        has_regs, has_alters = _has(conn, "albion_links"), _has(conn, "alters")
+    finally:
+        conn.close()
+    regs: Dict[int, list] = {}
+    for r in (rdb.all_registrations(db_path) if has_regs else []):
+        if r.discord_id in names:
+            regs.setdefault(r.discord_id, []).append(r)
+    alters: Dict[int, List[str]] = {}
+    for a in (alters_db.all_alters(db_path) if has_alters else []):
+        if int(a["user_id"]) in regs:
+            alters.setdefault(int(a["user_id"]), []).append(a["alter_name"])
+    names_of: Dict[int, List[str]] = {}
+    for uid, rs in regs.items():
+        ns = [kb.norm(r.char_name) for r in rs]
+        for n in rdb.old_names(db_path, uid) + alters.get(uid, []):
+            if kb.norm(n) not in ns:
+                ns.append(kb.norm(n))
+        names_of[uid] = ns
+    bomb_ids: Dict[int, List[int]] = {}
+    for b in bomb_list:
+        for m in bombs_db.members(db_path, int(b["id"])):
+            bomb_ids.setdefault(int(m["user_id"]), []).append(int(b["id"]))
+    label = {uid: names.get(uid) or regs[uid][0].char_name for uid in regs}
+    conn = connect(db_path)
+    try:
+        return _bombs(conn, bomb_list, bomb_ids, _fights(conn, names_of), label, names)
+    finally:
+        conn.close()
 
 
 def _has(conn, table: str) -> bool:

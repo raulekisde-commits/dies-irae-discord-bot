@@ -129,6 +129,21 @@ class StatsWebTests(unittest.TestCase):
         self.assertEqual((bomb["kills"], bomb["deaths"], bomb["assists"], bomb["first5"], bomb["kda"]), (4, 0, 3, 0, 7.0))
         self.assertEqual(bomb["top_kills"], [["Alice", 4]])
         self.assertEqual(bomb["top_deaths"], [])
+        self.assertEqual((bomb["caller"], bomb["member_names"], bomb["ctas"]), ("Alice", ["Alice"], 1))
+        self.assertEqual((bomb["kills_fight"], bomb["deaths_fight"]), (4.0, 0.0))
+        self.assertEqual(bomb["top_assists"], [["Alice", 3]])
+        self.assertEqual(bomb["top_kda"], [])                          # 1 pelea: menos de MIN_FIGHTS_KDA
+        self.assertEqual(bomb["players"], [["Alice", 1, 1, 1, 4, 0, 3, 0]])
+        # el bot (/bomb stats y /top bomb) calcula lo mismo que la web
+        self.assertEqual(statsweb.bomb_stats(self.db, GUILD, {ALICE: "Alice", BOB: "Bob"}), p["bombs"])
+        import bombs
+        emb = bombs.stats_embed(bomb)
+        self.assertIn("Bomb A", emb.title)
+        text = emb.description + " ".join(f[1] for f in emb.fields)
+        self.assertIn("100%", text); self.assertIn("7.00", text); self.assertIn("Alice", text)
+        lines = bombs.top_lines([{"name": "Vacía", "members": 2}, bomb, {**bomb, "name": "Mejor", "kda": 9.5}])
+        self.assertTrue(lines[0].startswith("`1.` **Mejor**") and "KDA **9.50**" in lines[0])
+        self.assertIn("**Bomb A**", lines[1]); self.assertIn("sin peleas", lines[2])
 
     def test_ally_totals(self):
         me = lambda n, a="AL1", g="Smogg": {"Name": n, "GuildName": g, "AllianceId": a}

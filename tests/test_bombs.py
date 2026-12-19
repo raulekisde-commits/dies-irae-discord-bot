@@ -128,7 +128,25 @@ class BombsTests(DiscordBase):
         self.call("crear", self.council, "Sur", self.r_b2, self.bob)
         res = run(self.cog.bomb_autocomplete(self.inter(self.stf), "no"))
         self.assertEqual([c.value for c in res], ["Norte"])
-        self.assertEqual(sorted(self.cog.bomb_g.commands), ["agregar", "cargar", "crear", "editar", "eliminar", "listar", "sacar"])
+        self.assertEqual(sorted(self.cog.bomb_g.commands), ["agregar", "cargar", "crear", "editar", "eliminar", "listar", "sacar", "stats"])
+
+
+    def test_stats_y_top(self):
+        self.call("crear", self.council, "Norte", self.r_b1, self.bob)
+        self.call("crear", self.council, "Sur", self.r_b2, self.bob)
+        self.call("agregar", self.stf, "Norte", self.outsider)
+        i = self.inter(self.alice)                                       # cualquiera puede verlas
+        run(self.cog.stats.callback(self.cog, i, "norte"))
+        emb = [kw["embed"] for _c, kw in i.response.sent if kw.get("embed")][0]
+        self.assertIn("Norte", emb.title)
+        self.assertIn("Bob", emb.description)                            # caller
+        self.assertIn("Sin peleas", " ".join(f[1] for f in emb.fields))
+        self.assertIn("No existe", self.call("stats", self.alice, "Nada"))
+        i = self.inter(self.alice)
+        run(self.cog.send_top(i))
+        emb = [kw["embed"] for _c, kw in i.response.sent if kw.get("embed")][0]
+        self.assertIn("Top bombs", emb.title)
+        self.assertIn("**Norte**", emb.description); self.assertIn("**Sur**", emb.description)
 
 
 if __name__ == "__main__":
