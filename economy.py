@@ -748,9 +748,7 @@ class EconomyCog(commands.Cog):
                       app_commands.Choice(name="🌀 Vortex reportados", value="vortex"),
                       app_commands.Choice(name="🎰 Wujupón dado por /core, /vortex y /arania", value="orbspins"),
                       app_commands.Choice(name="🎲 Winrate (dados y coinflip)", value="winrate"),
-                      app_commands.Choice(name="🔥 Rachas de coinflip", value="racha"),
-                      app_commands.Choice(name="🐉 World Boss: horas (partys)", value="wb"),
-                      app_commands.Choice(name="🐍 Basilisk: horas (veces)", value="basilisk")])
+                      app_commands.Choice(name="🔥 Rachas de coinflip", value="racha")])
 
     async def _top_arma_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
         other = self.bot.get_cog("KillboardCog")
@@ -798,27 +796,12 @@ class EconomyCog(commands.Cog):
             return await self.send_top_orbs(interaction, key)
         if key == "orbspins":
             return await self.send_orb_spins(interaction)
-        if key in ("wb", "basilisk"):
-            return await self.send_top_wb(interaction, key)
         if key == "rolsec":
             other = self.bot.get_cog("MainRoleCog")
             if other is None:
                 return await self._ephemeral(interaction, "❌ El top de rol secundario no está disponible ahora.")
             return await other.send_top(interaction)
         await self._ephemeral(interaction, "❌ Tipo de top desconocido.")
-
-    async def send_top_wb(self, interaction: discord.Interaction, key: str):
-        """`/top wb` y `/top basilisk`: horas en World Boss (servidor Bounders), solo gente de Smogg."""
-        import bounders_db as bnd
-        if key == "wb":
-            rows = await self._db(bnd.top_wb)
-            lines = [f"`{i}.` <@{w.user_id}> — **{bnd.fmt_hours(w.seconds)}** ({w.parties})" for i, w in enumerate(rows, start=1)]
-            title, footer = "🐉 Top World Boss — horas (partys)", "Horas en World Boss · entre () partys a las que se anotó"
-        else:
-            rows = await self._db(bnd.top_basilisk)
-            lines = [f"`{i}.` <@{w.user_id}> — **{bnd.fmt_hours(w.basi_seconds)}** ({w.basi_count})" for i, w in enumerate(rows, start=1)]
-            title, footer = "🐍 Top Basilisk — horas (veces)", "Horas jugadas de Basilisk · entre () veces que se anotó"
-        await self._send_paged_top(interaction, title, lines, "Todavía no hay World Boss registrados.", discord.Color.dark_green(), footer)
 
     async def send_top_embo_debt(self, interaction: discord.Interaction):
         """`/top embo`: quién debe más embo (balance negativo), de a 10 por página."""

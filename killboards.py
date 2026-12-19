@@ -1271,16 +1271,6 @@ class KillboardCog(commands.Cog):
             traceback.print_exc()
         if alters:
             emb.add_field(name="👥 Alters", value=discord.utils.escape_markdown(", ".join(alters)), inline=False)
-        wb = None
-        try:                                          # World Boss (servidor Bounders): solo gente de Smogg, línea chica al pie
-            import bounders_db as bnd
-            w = await self.run(bnd.user_stats, target.id)
-            if w.seconds:
-                wb = [bnd.fmt_hours(w.seconds), w.parties, bnd.fmt_hours(w.basi_seconds), w.basi_count]
-                emb.add_field(name="🐉 World Boss", value=f"{wb[0]} en {wb[1]} party(s)" + (f" · Basilisk {wb[2]} ({wb[3]})" if w.basi_count else ""),
-                              inline=False)
-        except Exception:
-            traceback.print_exc()
         emb.set_footer(text=f"Smogg · datos de los killboards cargados por el staff")
         data = {"title": ", ".join(r.char_name for r in regs), "display": getattr(target, "display_name", ""),
                 "rank": guild_rank(target), "guild": statscard.member_guild(target) if statscard is not None else None,
@@ -1294,7 +1284,7 @@ class KillboardCog(commands.Cog):
                 "cta_total": cta[0] if cta else None, "cta_week": cta[1] if cta else 0, "cta_week_n": cta[2] if cta else 0,
                 "coach_avg": round(coach_avg, 1) if coach_n else None, "coach_n": coach_n,
                 "guild_time": [(g, tenure.get(g, 0) // 3600, season.get(g, 0) // 3600) for g in guilds],   # (guild, h total, h season)
-                "season_n": rdb.SEASON_NUMBER, "alters": alters, "wb": wb}
+                "season_n": rdb.SEASON_NUMBER, "alters": alters}
         await self._send_stats(interaction, target, data, emb)
 
     async def _send_stats(self, interaction: discord.Interaction, target, data: dict, fallback: discord.Embed):

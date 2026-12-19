@@ -119,7 +119,6 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
     import actividad_db as adb
     import alters_db
     import bombs_db
-    import bounders_db as bnd
     import cores_db as odb
     import ctautil as cu
     import foco_db as fdb
@@ -182,7 +181,6 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                                   key=lambda x: (-x[1], x[0]))[:5]
             foco_total, foco_n = fdb.user_total(db_path, uid)
             orbs = odb.user_stats(db_path, uid)
-            w = bnd.user_stats(db_path, uid)
             tenure, season = rdb.guild_seconds(db_path, uid), rdb.guild_seconds(db_path, uid, season0)
             loot = _loot_of(conn, names)
             players.append({
@@ -205,8 +203,6 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                     "roles_played": [[n, c, round(100.0 * c / played_total), *_role_wr(role_ctas.get(uid, {}), n, fights.get(uid, {}))]
                                      for n, c in roles_played],
                     "orbs": {k: [orbs[k][r] for r in odb.RARITIES] for k in odb.KINDS},
-                    "wb": {"hours": round(w.seconds / 3600, 1), "parties": w.parties,
-                           "basi_hours": round(w.basi_seconds / 3600, 1), "basi_count": w.basi_count},
                     "guild_time": {g: [tenure.get(g, 0) // 3600, season.get(g, 0) // 3600] for g in set(tenure) | set(season)},
                     "fame_since": f.fama_desde.isoformat() if f and f.fama_desde else None,
                     "season": rdb.SEASON_NUMBER, "joined": f.ingreso.isoformat() if f and f.ingreso else None,

@@ -9,7 +9,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIMITE = 100
 AVISO = 90          # avisa antes de llegar al tope
-OTROS_SERVIDORES = {"bounders.py"}   # sus comandos se registran en otro servidor: no cuentan para el límite de este
+OTROS_SERVIDORES = set()   # módulos cuyos comandos se registran en otro servidor: no cuentan para el límite de este
 
 
 def comandos_raiz():
