@@ -44,6 +44,31 @@ class GuildFilterTests(unittest.TestCase):
         fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "dispatch")
         self.assertIn("guildfilter.event_allowed", ast.get_source_segment(src, fn))
 
+    def test_leave_guilds_sale_solo_de_los_que_esta(self):
+        import asyncio
+        salidas = []
+
+        class G:
+            def __init__(self, gid, name, falla=False):
+                self.id, self.name, self.falla = gid, name, falla
+
+            async def leave(self):
+                if self.falla:
+                    raise RuntimeError("sin permiso")
+                salidas.append(self.id)
+
+        guilds = {OTRO: G(OTRO, "Bounders"), 333: G(333, "Roto", falla=True)}
+        bot = ns(get_guild=lambda gid: guilds.get(gid))
+        left = asyncio.run(gf.leave_guilds(bot, [OTRO, 333, 444]))
+        self.assertEqual(left, [(OTRO, "Bounders")])
+        self.assertEqual(salidas, [OTRO])
+
+    def test_bot_sale_de_bounders_y_del_servidor_de_timers(self):
+        src = open(os.path.join(os.path.dirname(HERE), "bot.py"), encoding="utf-8").read()
+        self.assertIn("guildfilter.leave_guilds", src)
+        for gid in ("1509699859635245097", "1086080340587712584"):
+            self.assertIn(gid, src)
+
 
 if __name__ == "__main__":
     unittest.main()

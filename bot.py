@@ -448,6 +448,8 @@ bs.configure(DB_PATH)
 GUILD_ID = 1257878770841288724
 PREFIX_COMMANDS_ON = {"bal", "coinflip", "1v1", "dados", "agregarlista", "agregarlistamitad", "eliminarlista", "votacion", "killboard", "ts"}          # comandos con «!» que siguen funcionando (el resto está apagado)
 EVENT_GUILD_IDS = {GUILD_ID}          # servidores cuyos eventos se atienden (el resto se ignora)
+# Servidores de los que el bot sale solo al arrancar: Bounders (World Boss) y el del panel de timers que se copiaba. Ya no tiene nada que hacer ahí.
+LEAVE_GUILD_IDS = (1509699859635245097, 1086080340587712584)
 RENT_GUILD_ID = 1571721151023947906           # servidor de rentas de Albion (rentas.py): solo slash, botones y formularios
 RENT_COUNCIL_ROLE_ID = 1571728246586740877    # rol Council del servidor de rentas
 CATEGORY_ID = 1257902293609742346
@@ -653,6 +655,16 @@ async def _report_startup_errors(bot):
 
 
 
+async def _leave_old_guilds(bot):
+    """Cuando el bot está listo, sale de los servidores de LEAVE_GUILD_IDS en los que siga (si lo vuelven a invitar, sale al próximo arranque)."""
+    try:
+        await bot.wait_until_ready()
+        for gid, name in await guildfilter.leave_guilds(bot, LEAVE_GUILD_IDS):
+            print(f"👋 El bot salió del servidor {name} ({gid})")
+    except Exception as e:
+        print("No pude salir de los servidores viejos:", e)
+
+
 STARTUP_ERRORS = []
 
 
@@ -743,6 +755,7 @@ class MyBot(commands.Bot):
             await _safe_setup("cores", setup_cores, self, DB_PATH, GUILD_ID)
             await _safe_setup("rentas", setup_rentas, self, DB_PATH, RENT_GUILD_ID, RENT_COUNCIL_ROLE_ID)
             self.loop.create_task(_report_startup_errors(self))
+            self.loop.create_task(_leave_old_guilds(self))
             print("✅ Wuju Coins y apuestas cargados")
         except Exception as e:
             print("❌ Error cargando Wuju Coins:", e)
