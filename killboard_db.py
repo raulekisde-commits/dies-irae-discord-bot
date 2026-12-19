@@ -360,7 +360,7 @@ def _aggregate(rows) -> dict:
     assists = sum(r["assists"] or 0 for r in rows)
     damage = sum(r["damage"] or 0 for r in rows)
     return {"attendance": att, "kills": kills, "deaths": deaths, "first5": first5,
-            "assists": assists, "kda": (kills + assists) / max(deaths, 1) if att else 0.0,
+            "assists": assists, "kda": kills / max(deaths, 1) if att else 0.0,   # sin asistencias: la API las trae mal
             "damage": damage, "avg_damage": (damage / att) if att else 0.0,
             "death_fame": sum(r["death_fame"] or 0 for r in rows),
             "first5_pct": (100.0 * first5 / att) if att else 0.0,
