@@ -12,7 +12,7 @@ from typing import Dict, Iterable, List, Optional
 
 from dbutil import connect
 
-MAX_SLOTS = 250
+MAX_SLOTS = 300                  # /reset llega hasta 300 posiciones con !agregarparty (CTA_RESET_MAX_SLOTS del bot)
 
 
 def _int(v, default: int = 0) -> int:
