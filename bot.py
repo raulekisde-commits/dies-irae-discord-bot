@@ -4817,6 +4817,7 @@ CTA_MIN_MINUTES = 10
 CTA_DEFAULT_MINUTES = 40
 CTA_MAX_MINUTES = 23 * 60 + 59
 CTA_MAX_SLOTS = 250
+CTA_RESET_MAX_SLOTS = 300        # /reset puede crecer con !agregarparty hasta acá (= splits_db.MAX_PEOPLE: más no entra en el split)
 CTA_PANEL_MESSAGES = 3           # /cta reserva 3 mensajes seguidos (panel + 2) para que la lista larga no quede debajo de otros mensajes
 CTA_EMPTY_MSG = "\u200b"         # contenido de un mensaje reservado que todavía no se usa
 CTA_BOARD_CHAR_BUDGET = 5200      # el límite de Discord es 6000 caracteres de embeds por mensaje
@@ -5483,6 +5484,8 @@ def cta_commands_text(run: dict) -> str:
                  ("`!lock @Rol` · `!unlock [@Rol]`", "quien tenga ese rol solo puede anotarse en posiciones de ese rol / lo quita (`!unlock` solo, todos)."),
                  ("`!libre @Rol` · `!nolibre [@Rol]`", "cualquiera puede anotarse en posiciones de ese rol aunque no lo tenga / lo quita."),
                  ("`!flex [@Rol]`", "anotados en posiciones que no son de su rol main.")]
+    if cta_is_reset(run):
+        cmds += [("`!agregarparty [número]`", f"copia esa party (sin número, la última) y la agrega al final, hasta {CTA_RESET_MAX_SLOTS} posiciones.")]
     return "🛠️ **Comandos del hilo (Staff, Caller, Council)**\n" + "\n".join(f"• {c}: {d}" for c, d in cmds)
 
 
@@ -7145,6 +7148,7 @@ CTA_FREE_RE = re.compile(r"^!(no)?libre\b\s*(.*)$", re.I | re.S)
 CTA_OPEN_PARTIES_RE = re.compile(r"^!abrirparties?\b\s*(.*)$", re.I | re.S)
 CTA_CLOSE_PARTIES_RE = re.compile(r"^!cerrarparties?\b\s*(.*)$", re.I | re.S)
 CTA_FLEX_RE = re.compile(r"^!flex\b\s*(.*)$", re.I | re.S)
+CTA_ADD_PARTY_RE = re.compile(r"^!(?:agregar|copiar)party\b\s*(.*)$", re.I | re.S)
 
 
 def cta_slot_played_role(slot: dict) -> Optional[int]:
@@ -7295,6 +7299,71 @@ async def cta_open_locked_parties(message: discord.Message, run: dict, arg: str)
     try:
         await message.channel.send(f"🔓 La **{cu.parties_text(opened)}** ya están abiertas: cualquiera puede anotarse aunque las demás no estén llenas.",
                                    allowed_mentions=CTA_NO_PINGS)
+    except discord.HTTPException:
+        pass
+
+
+def cta_copy_party(snapshot: dict, source: Optional[int], max_slots: int = CTA_RESET_MAX_SLOTS):
+    """Agrega al final una copia de la party `source` (None = la última). Devuelve (party nueva, posiciones copiadas)
+    o lanza ValueError con el mensaje listo. Las posiciones existentes no cambian de clave ni de número."""
+    slots = snapshot.get("slots") or []
+    parties = sorted({int(sl["party_no"]) for sl in slots})
+    if not parties:
+        raise ValueError("Esta CTA no tiene parties para copiar.")
+    src = parties[-1] if source is None else int(source)
+    if src not in parties:
+        raise ValueError(f"No existe la Party {src}. Esta CTA tiene las parties {', '.join(map(str, parties))}.")
+    new_no = parties[-1] + 1
+    if new_no > 25:
+        raise ValueError("Una CTA puede tener hasta 25 parties.")
+    copies = [dict(sl, party_no=new_no) for sl in slots if int(sl["party_no"]) == src]
+    if len(slots) + len(copies) > max_slots:
+        raise ValueError(f"Con la Party {src} quedarían {len(slots) + len(copies)} posiciones y el máximo es {max_slots} "
+                         "(más no entra en el split).")
+    snapshot["slots"] = slots + copies
+    access = snapshot.get("party_access") or {}
+    src_access = access.get(str(src), access.get(src))
+    if src_access is not None:
+        access[str(new_no)] = src_access
+        snapshot["party_access"] = access
+    return new_no, len(copies)
+
+
+async def cta_add_party(message: discord.Message, run: dict, arg: str):
+    """«!agregarparty [número]» en el hilo de un /reset: copia esa party (sin número, la última) y la agrega al final.
+    Los anotados no se mueven. Staff, Caller y Council."""
+    if not cta_is_organizer(message.author):
+        return await cta_reply_short(message, "Solo Staff, Caller y Council pueden usar `!agregarparty`.", 8)
+    if not cta_is_reset(run):
+        return await cta_reply_short(message, "`!agregarparty` solo funciona en el hilo de un `/reset`.", 10)
+    if run["status"] != "open" or run.get("final_state") is not None:
+        return await cta_reply_short(message, "Las inscripciones de este reset ya están cerradas.", 10)
+    arg = (arg or "").strip()
+    if arg and not (arg.isdigit() and 1 <= int(arg) <= 25):
+        return await cta_reply_short(message, "Escribí el número de la party a copiar, ej: `!agregarparty 3`.", 10)
+    rid = int(run["id"])
+    with db_immediate() as conn:
+        row = conn.execute("SELECT snapshot_json, status FROM cta_runs WHERE id=?", (rid,)).fetchone()
+        snapshot = json.loads(row[0]) if row else {}
+        try:
+            if not row or row[1] != "open":
+                raise ValueError("Las inscripciones de este reset ya están cerradas.")
+            src = int(arg) if arg else None
+            new_no, added = cta_copy_party(snapshot, src)
+        except ValueError as exc:
+            err = str(exc)
+        else:
+            err = None
+            conn.execute("UPDATE cta_runs SET snapshot_json=? WHERE id=?", (json.dumps(snapshot, ensure_ascii=False), rid))
+    if err:
+        return await cta_reply_short(message, f"❌ {err}", 12)
+    total = len(snapshot["slots"])
+    src_no = int(arg) if arg else new_no - 1
+    cta_audit(int(run["guild_id"]), message.author.id, "cta_add_party", rid, f"copia de party {src_no} -> party {new_no} ({added} posiciones)")
+    cta_request_board_refresh(rid)
+    try:
+        await message.channel.send(f"➕ Agregué la **Party {new_no}** (copia de la Party {src_no}): posiciones **{total - added + 1} a {total}**. "
+                                   f"Ya se puede anotar. Total: {total} posiciones.", allowed_mentions=CTA_NO_PINGS)
     except discord.HTTPException:
         pass
 
@@ -7518,6 +7587,10 @@ async def cta_handle_thread_message(message: discord.Message) -> bool:
     free_cmd = CTA_FREE_RE.match((message.content or "").strip())
     if free_cmd:
         await cta_role_lock_command(message, run, bool(free_cmd.group(1)), free_cmd.group(2), free=True)
+        return True
+    add_party = CTA_ADD_PARTY_RE.match((message.content or "").strip())
+    if add_party:
+        await cta_add_party(message, run, add_party.group(1))
         return True
     flex_cmd = CTA_FLEX_RE.match((message.content or "").strip())
     if flex_cmd:
@@ -9577,7 +9650,7 @@ async def cta_cerrar(interaction: discord.Interaction, cta_id: int):
 
 @cta_admin_group.command(name="asignar", description="Asignar a un jugador a una posición de una CTA")
 @app_commands.describe(cta_id="Número de la CTA", miembro="Jugador", numero="Número de posición (el mismo que se usa en el hilo)", excepcion="Asignar aunque no cumpla los roles pedidos", motivo="Motivo (obligatorio si usás excepción)")
-async def cta_asignar(interaction: discord.Interaction, cta_id: int, miembro: discord.Member, numero: app_commands.Range[int, 1, CTA_MAX_SLOTS], excepcion: bool = False, motivo: Optional[str] = None):
+async def cta_asignar(interaction: discord.Interaction, cta_id: int, miembro: discord.Member, numero: app_commands.Range[int, 1, CTA_RESET_MAX_SLOTS], excepcion: bool = False, motivo: Optional[str] = None):
     if not is_cta_manager(interaction.user):
         return await interaction.response.send_message("No tenés permisos para asignar posiciones.", ephemeral=True)
     run = cta_run_get(cta_id)
