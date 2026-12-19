@@ -738,7 +738,8 @@ class EconomyCog(commands.Cog):
     TOP_CHOICES = ([app_commands.Choice(name="💰 Wuju Coins (por defecto)", value="wuju")]
                    + [app_commands.Choice(name=kb.TOP_KEYS[k][0], value=k)
                       for k in ("kills", "deaths", "assists", "kda", "damage", "death_fame", "first5", "attendance", "skips")]
-                   + [app_commands.Choice(name="⚔ Rol secundario: los que menos juegan su main", value="rolsec")]
+                   + [app_commands.Choice(name="⚔ Rol secundario: los que menos juegan su main", value="rolsec"),
+                      app_commands.Choice(name="💣 Bombs: por KDA de la bomb", value="bomb")]
                    + [app_commands.Choice(name=kb.TOP_KEYS[k][0], value=k) for k in ("avg_ip", "max_ip", "min_ip")]
                    + [app_commands.Choice(name="🗡️ Arma: los que más la jugaron (completá `arma`)", value="arma"),
                       app_commands.Choice(name="🍾 Embo: mayor deuda", value="embo"),
@@ -800,6 +801,11 @@ class EconomyCog(commands.Cog):
             other = self.bot.get_cog("MainRoleCog")
             if other is None:
                 return await self._ephemeral(interaction, "❌ El top de rol secundario no está disponible ahora.")
+            return await other.send_top(interaction)
+        if key == "bomb":
+            other = self.bot.get_cog("BombsCog")
+            if other is None:
+                return await self._ephemeral(interaction, "❌ El top de bombs no está disponible ahora.")
             return await other.send_top(interaction)
         await self._ephemeral(interaction, "❌ Tipo de top desconocido.")
 

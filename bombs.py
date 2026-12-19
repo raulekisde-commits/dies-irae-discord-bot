@@ -3,6 +3,8 @@
 - Staff, Reclutador y Council: /bomb agregar, /bomb sacar (también el caller, solo en su bomb) (dan / quitan el rol y queda quién lo hizo) y /bomb cargar
   (anota en la lista a quienes ya tienen el rol de la bomb pero no fueron agregados con el comando).
 - /bomb listar: lo anterior y además el caller de cualquier bomb.
+- /bomb stats (cualquiera): stats de la bomb (winrate, kills, muertes, asistencias, KDA, tops). /top bomb: las bombs por KDA.
+  Mismas reglas que la web (statsweb.bomb_stats): cuentan las peleas de las CTA en que cada uno se anotó como Bomb con esa bomb.
 - Agregar o cargar también da el rol común de bomb (BOMB_COMMON_ROLE_ID) a todos los integrantes, sea cual sea su bomb;
   sacar a alguien que no queda en ninguna otra bomb le quita el rol común."""
 import asyncio
@@ -98,6 +100,60 @@ def role_problem(guild, role) -> Optional[str]:
     if top is not None and hasattr(role, "position") and role.position >= top.position:
         return "❌ Ese rol está por encima del mío: no lo puedo dar ni sacar."
     return None
+
+
+# ---------- stats (mismas cuentas que la web: statsweb.bomb_stats) ----------
+def _pct(w: int, n: int) -> str:
+    return f"{round(100 * w / n)}%" if n else "—"
+
+
+def _esc(text) -> str:
+    return discord.utils.escape_markdown(str(text or ""))
+
+
+def _top_text(rows, unit: str) -> str:
+    return "\n".join(f"`{i}.` {_esc(n)} — **{v}** {unit}" for i, (n, v) in enumerate(rows or [], start=1)) or "—"
+
+
+def stats_embed(b: dict) -> "discord.Embed":
+    """Tarjeta de una bomb para /bomb stats."""
+    n, w = int(b.get("fights") or 0), int(b.get("wins") or 0)
+    emb = discord.Embed(title=f"💣 {_esc(b['name'])} — stats de la bomb", color=discord.Color.red())
+    head = [f"Caller: **{_esc(b['caller'])}**" if b.get("caller") else "Caller: —",
+            f"Integrantes: **{b.get('members', 0)}** · CTA con la bomb: **{b.get('ctas', 0)}** · anotados: **{b.get('signups', 0)}**"]
+    emb.description = "\n".join(head)
+    emb.add_field(name="🏆 Winrate", value=f"**{_pct(w, n)}**\n{w} ganadas · {n - w} perdidas" if n else "Sin peleas con resultado")
+    emb.add_field(name="⚔️ KDA", value=f"**{float(b.get('kda') or 0):.2f}**\n(kills + asistencias) / muertes")
+    emb.add_field(name="🩸 Peleas", value=f"**{n}**")
+    emb.add_field(name="🗡️ Kills", value=f"**{b.get('kills', 0)}**" + (f"\n{b.get('kills_fight', 0)} por pelea" if n else ""))
+    emb.add_field(name="💀 Muertes", value=f"**{b.get('deaths', 0)}**" + (f"\n{b.get('deaths_fight', 0)} por pelea" if n else ""))
+    emb.add_field(name="✨ Asistencias", value=f"**{b.get('assists', 0)}**")
+    emb.add_field(name="⚠️ Muertes en el 1er engage", value=f"**{b.get('first5', 0)}**")
+    emb.add_field(name="🔝 Top kills", value=_top_text(b.get("top_kills"), "kills"), inline=False)
+    emb.add_field(name="✨ Top asistencias", value=_top_text(b.get("top_assists"), "asist."), inline=False)
+    emb.add_field(name="📈 Top KDA (3+ peleas)", value=_top_text(b.get("top_kda"), "KDA"), inline=False)
+    emb.add_field(name="💀 Top muertes", value=_top_text(b.get("top_deaths"), "muertes"), inline=False)
+    members = b.get("member_names") or []
+    if members:
+        text = ", ".join(_esc(m) for m in members)
+        emb.add_field(name=f"👥 Integrantes ({len(members)})", value=text if len(text) <= 1000 else text[:997] + "…", inline=False)
+    emb.set_footer(text="Cuentan las peleas de las CTA en que cada uno se anotó como Bomb con esta bomb. "
+                        "Ganada = la alianza terminó con más kills que muertes.")
+    return emb
+
+
+def top_lines(rows: List[dict]) -> List[str]:
+    """/top bomb: bombs ordenadas por KDA (las que no tienen peleas, al final)."""
+    order = sorted(rows, key=lambda b: (not b.get("fights"), -float(b.get("kda") or 0), b["name"].casefold()))
+    out = []
+    for i, b in enumerate(order, start=1):
+        n, w = int(b.get("fights") or 0), int(b.get("wins") or 0)
+        if not n:
+            out.append(f"`{i}.` **{_esc(b['name'])}** — sin peleas todavía · {b.get('members', 0)} integrantes")
+            continue
+        out.append(f"`{i}.` **{_esc(b['name'])}** — KDA **{float(b.get('kda') or 0):.2f}** · WR {_pct(w, n)} ({w}/{n}) · "
+                   f"{b.get('kills', 0)} K / {b.get('deaths', 0)} M / {b.get('assists', 0)} A")
+    return out
 
 
 class BombsCog(commands.Cog):
@@ -335,7 +391,50 @@ class BombsCog(commands.Cog):
         for c in chunks[1:]:
             await _say(interaction, c)
 
-    for _cmd in (editar, eliminar, agregar, sacar, cargar, listar):
+    # ---------- stats ----------
+    async def _stats(self, guild) -> List[dict]:
+        import statsweb
+        names = {m.id: m.display_name for m in getattr(guild, "members", []) if not getattr(m, "bot", False)}
+        return await asyncio.to_thread(statsweb.bomb_stats, self.db_path, guild.id, names)
+
+    @bomb_g.command(name="stats", description="Stats de una bomb: winrate, kills, muertes, asistencias, KDA y tops")
+    @app_commands.describe(bomb="La bomb")
+    async def stats(self, interaction: discord.Interaction, bomb: str):
+        b = await self._bomb(interaction, bomb)
+        if b is None:
+            return
+        await interaction.response.defer(thinking=True)
+        try:
+            rows = await self._stats(interaction.guild)
+        except Exception as exc:
+            traceback.print_exc()
+            return await interaction.followup.send(f"❌ No pude calcular las stats: {exc}", ephemeral=True)
+        st = next((r for r in rows if r["name"].casefold() == b["name"].casefold()), None)
+        if st is None:
+            return await interaction.followup.send("❌ No encontré esa bomb.", ephemeral=True)
+        await interaction.followup.send(embed=stats_embed(st), allowed_mentions=NO_MENTIONS)
+
+    async def send_top(self, interaction: discord.Interaction):
+        """/top bomb: todas las bombs ordenadas por KDA."""
+        await interaction.response.defer(thinking=True)
+        try:
+            rows = await self._stats(interaction.guild)
+        except Exception as exc:
+            traceback.print_exc()
+            return await interaction.followup.send(f"❌ No pude calcular el top de bombs: {exc}", ephemeral=True)
+        lines = top_lines(rows)
+        embeds = []
+        for n, page in enumerate(_chunks(lines, 3800) or [""], start=1):
+            emb = discord.Embed(title="💣 Top bombs — por KDA", color=discord.Color.red(),
+                                description=page or "No hay bombs creadas. El Council las crea con `/bomb crear`.")
+            emb.set_footer(text="KDA = (kills + asistencias) / muertes · cuentan las CTA en que se anotaron como Bomb con esa bomb · "
+                                "/bomb stats para ver una")
+            embeds.append(emb)
+        await interaction.followup.send(embed=embeds[0], allowed_mentions=NO_MENTIONS)
+        for e in embeds[1:]:
+            await interaction.followup.send(embed=e, allowed_mentions=NO_MENTIONS)
+
+    for _cmd in (editar, eliminar, agregar, sacar, cargar, listar, stats):
         _cmd.autocomplete("bomb")(bomb_autocomplete)
     del _cmd
 
