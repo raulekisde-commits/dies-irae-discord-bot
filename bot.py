@@ -260,21 +260,6 @@ except Exception:
     async def setup_rentas(*_a, _imp_err=_imp_err):
         raise RuntimeError('No se pudo importar rentas.py (¿falta subirlo al repo?):\n' + _imp_err)
 try:
-    from bounders import setup_bounders, BND_GUILD_ID
-except Exception:
-    import traceback as _tb
-    _imp_err = _tb.format_exc()
-    BND_GUILD_ID = 1509699859635245097
-    async def setup_bounders(*_a, _imp_err=_imp_err):
-        raise RuntimeError('No se pudo importar bounders.py:\n' + _imp_err)
-try:
-    from nodesync import setup_nodesync
-except Exception:
-    import traceback as _tb
-    _imp_err = _tb.format_exc()
-    async def setup_nodesync(*_a, _imp_err=_imp_err, **_k):
-        raise RuntimeError('No se pudo importar nodesync.py (¿falta subirlo al repo?):\n' + _imp_err)
-try:
     from ausencias import setup_ausencias
 except Exception:
     import traceback as _tb
@@ -461,12 +446,10 @@ bs.configure(DB_PATH)
 
 # ================== CONFIG ==================
 GUILD_ID = 1257878770841288724
-NODES_SOURCE_GUILD_ID = 1086080340587712584      # servidor del otro bot (solo se LEE ese canal; no se escucha nada más de ese servidor)
-NODES_SOURCE_CHANNEL_ID = 1546326872097427516    # canal donde el otro bot mantiene su panel de timers
-NODES_SOURCE_BOT_ID = 1546325145503928431
-NODES_SOURCE_OWNER_ID = 542775576461705218       # los timers copiados quedan a nombre de la persona dueña de ese bot
 PREFIX_COMMANDS_ON = {"bal", "coinflip", "1v1", "dados", "agregarlista", "agregarlistamitad", "eliminarlista", "votacion", "killboard", "ts"}          # comandos con «!» que siguen funcionando (el resto está apagado)
 EVENT_GUILD_IDS = {GUILD_ID}          # servidores cuyos eventos se atienden (el resto se ignora)
+# Servidores de los que el bot sale solo al arrancar: Bounders (World Boss) y el del panel de timers que se copiaba. Ya no tiene nada que hacer ahí.
+LEAVE_GUILD_IDS = (1509699859635245097, 1086080340587712584)
 RENT_GUILD_ID = 1571721151023947906           # servidor de rentas de Albion (rentas.py): solo slash, botones y formularios
 RENT_COUNCIL_ROLE_ID = 1571728246586740877    # rol Council del servidor de rentas
 CATEGORY_ID = 1257902293609742346
@@ -658,10 +641,6 @@ async def _report_startup_errors(bot):
         if bot.get_guild(RENT_GUILD_ID) is None:
             rent += " · ⚠️ el bot no está en el servidor de rentas (al entrar sincroniza solo)"
         lines.append(f"🏰 Comandos /renta: {rent}")
-        bnd = STARTUP_INFO.get("bnd_sync", "sin dato")
-        if bot.get_guild(BND_GUILD_ID) is None:
-            bnd += " · ⚠️ el bot no está en el servidor Bounders (al entrar sincroniza solo)"
-        lines.append(f"🐉 Comandos de Bounders (/wb, registro): {bnd}")
         if STARTUP_INFO.get("clamped"):
             lines.append(f"✂️ Descripciones recortadas por ser muy largas: {STARTUP_INFO['clamped']} (revisá el log)")
         if STARTUP_ERRORS:
@@ -674,6 +653,16 @@ async def _report_startup_errors(bot):
     except Exception as e:
         print("No pude enviar el reporte de arranque:", e)
 
+
+
+async def _leave_old_guilds(bot):
+    """Cuando el bot está listo, sale de los servidores de LEAVE_GUILD_IDS en los que siga (si lo vuelven a invitar, sale al próximo arranque)."""
+    try:
+        await bot.wait_until_ready()
+        for gid, name in await guildfilter.leave_guilds(bot, LEAVE_GUILD_IDS):
+            print(f"👋 El bot salió del servidor {name} ({gid})")
+    except Exception as e:
+        print("No pude salir de los servidores viejos:", e)
 
 
 STARTUP_ERRORS = []
@@ -706,22 +695,10 @@ async def _setup_registration(bot, db_path, guild_id):
 
 
 class MyBot(commands.Bot):
-    async def _setup_nodesync(self):
-        """Copia los timers de nodos/vortex del panel de otro bot (en otro servidor) al panel de este servidor."""
-        await setup_nodesync(
-            self, DB_PATH, source_channel_id=NODES_SOURCE_CHANNEL_ID, source_bot_id=NODES_SOURCE_BOT_ID, owner_id=NODES_SOURCE_OWNER_ID,
-            target_guild_id=GUILD_ID, find_entries=timer_find_entries, add_entry=timer_add_entry, category_of=timer_category,
-            refresh=timer_panel_refresh)
-
     def dispatch(self, event_name, /, *args, **kwargs):
         # Solo se atienden los eventos del servidor propio: si el bot está invitado a otro, nada de eso toca la lógica de acá
         # (incluye los comandos con prefijo, que viven en on_message).
         if not guildfilter.event_allowed(args, EVENT_GUILD_IDS):
-            # Servidor Bounders (World Boss): sus eventos van solo a su módulo, nunca a la lógica del server main.
-            if guildfilter.event_guild_id(args) == BND_GUILD_ID:
-                cog = self.get_cog("BoundersCog")
-                if cog is not None:
-                    cog.handle_guild_event(event_name, *args)
             return
         return super().dispatch(event_name, *args, **kwargs)
 
@@ -776,10 +753,9 @@ class MyBot(commands.Bot):
             await _safe_setup("diagnostico", setup_diagnostico, self, DB_PATH, GUILD_ID)
             await _safe_setup("expulsar", setup_expulsar, self, GUILD_ID)
             await _safe_setup("cores", setup_cores, self, DB_PATH, GUILD_ID)
-            await _safe_setup("nodesync", self._setup_nodesync)
             await _safe_setup("rentas", setup_rentas, self, DB_PATH, RENT_GUILD_ID, RENT_COUNCIL_ROLE_ID)
-            await _safe_setup("bounders", setup_bounders, self, DB_PATH, BND_GUILD_ID, GUILD_ID, COUNCIL_ROLE_ID)
             self.loop.create_task(_report_startup_errors(self))
+            self.loop.create_task(_leave_old_guilds(self))
             print("✅ Wuju Coins y apuestas cargados")
         except Exception as e:
             print("❌ Error cargando Wuju Coins:", e)
@@ -798,13 +774,6 @@ class MyBot(commands.Bot):
         except Exception as e:
             STARTUP_INFO["rent_sync"] = f"❌ falló la sincronización: {str(e)[:500]}"
             print("❌ Error sync slash commands (servidor de rentas):", e)
-        try:
-            bnd_synced = await self.tree.sync(guild=discord.Object(id=BND_GUILD_ID))
-            STARTUP_INFO["bnd_sync"] = f"✅ {len(bnd_synced)} sincronizado(s)"
-            print(f"✅ Slash commands sincronizados (servidor Bounders): {len(bnd_synced)} comandos")
-        except Exception as e:
-            STARTUP_INFO["bnd_sync"] = f"❌ falló la sincronización: {str(e)[:500]}"
-            print("❌ Error sync slash commands (servidor Bounders):", e)
 
     async def close(self):
         if hasattr(self, "http_session"):
@@ -9215,38 +9184,6 @@ class CTABuildPickView(discord.ui.View):
 
 compo_ver_builds.autocomplete("nombre")(cta_name_autocomplete)
 compo_ver_builds.autocomplete("build")(cta_build_autocomplete)
-
-
-async def wb_show_build(interaction: discord.Interaction, comp_id: int, pn: int, pos: int, label: str):
-    """Botón «Ver mi build» del /wb (servidor Bounders): misma lógica que la CTA, con la compo de /compo del main."""
-    crow = db_fetchall("SELECT * FROM cta_compositions WHERE id=?", (comp_id,))
-    if not crow:
-        return await interaction.response.send_message(f"Tu slot es **{label}**, pero la composición ya no existe.", ephemeral=True)
-    comp = dict(crow[0])
-    url = comp.get("builds_url")
-    if compoweb is None:
-        return await interaction.response.send_message(f"Tu slot: **{label}**. Las builds no están disponibles ahora." + (f"\n🔗 {url}" if url else ""), ephemeral=True, suppress_embeds=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        parsed = await cta_comp_parsed(comp)
-    except Exception as exc:
-        print(f"WB ver mi build: {exc!r}")
-        return await interaction.followup.send("❌ No pude leer las builds ahora." + (f"\n🔗 {url}" if url else ""), ephemeral=True, suppress_embeds=True)
-    if parsed is None:
-        return await interaction.followup.send(f"Tu slot: **{label}**. Esta composición no tiene builds detalladas." + (f"\n🔗 Builds: {url}" if url else ""), ephemeral=True, suppress_embeds=True)
-    names = _armas.weapon_names(DB_PATH, GUILD_ID)
-    mine = [b for b in compoweb.build_list(parsed, lambda w: names.get(w)) if f"P{pn}-{pos}" in b["positions"]]
-    if not mine:
-        return await interaction.followup.send(f"Tu slot es **{label}**, pero no tiene una build definida en la composición.", ephemeral=True)
-    if len(mine) == 1:
-        return await cta_send_build(interaction, comp, mine[0])
-    emb = discord.Embed(title=f"🧩 Tu slot {label} tiene {len(mine)} builds", color=discord.Color.blurple(),
-                        description="\n".join(f"• **{b['name']}**" for b in mine)[:4000])
-    emb.set_footer(text="Elegí cuál querés ver.")
-    await interaction.followup.send(embed=emb, view=CTABuildPickView(comp, mine), ephemeral=True)
-
-
-bot.cta_build_viewer = wb_show_build          # lo usa bounders.py (no puede importar bot.py)
 
 
 async def cta_publish(guild: discord.Guild, comp: dict, minutes: int, title_override: Optional[str], creator_id: int, *, scheduled: bool = False,
