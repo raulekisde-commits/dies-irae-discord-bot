@@ -377,6 +377,67 @@ class GuildCheckTests(DiscordBase):
         invitados.add_guest(self.db, GUILD_ID, self.bob.id, 1, "amigo", kind="premium")
         self.assertEqual(run(self.cog.check_leavers()), 0)
 
+    def test_la_ronda_avanza_si_los_primeros_siguen_en_la_guild_segun_la_api(self):
+        self._leave_setup(["Kingnian"])
+        ghosts = []
+        for n in range(gc.LEAVE_CONFIRM_PER_ROUND):                                 # registrados antes que Bob: la API dice que siguen en Smogg
+            m = discord.Member(9000 + n, f"g{n}", roles=[self.r_member], guild=self.guild)
+            self.guild.members.append(m)
+            rdb.admin_link(self.db, m.id, f"Ghost{n}", 1, char_id=f"id-ghost{n}")
+            ghosts.append(m)
+        conn = connect(self.db)
+        try:
+            conn.execute("UPDATE albion_links SET id = id + 1000 WHERE discord_id IN (?, ?)", (self.alice.id, self.bob.id))
+            conn.commit()
+        finally:
+            conn.close()
+        base = self.reg.fetch_json
+
+        async def fake(url, params=None):
+            if "/players/id-ghost" in url:
+                return {"Id": url.rsplit("/", 1)[1], "Name": "x", "GuildName": "Smogg"}
+            return await base(url, params)
+        self.reg.fetch_json = fake
+        self.assertEqual(run(self.cog.check_leavers()), 0)                          # la primera ronda se gasta en los 10 primeros
+        self.assertIn(self.r_member, self.bob.roles)
+        self.assertEqual(run(self.cog.check_leavers()), 1)                          # la siguiente ya llega a Bob
+        self.assertEqual(self.bob.roles, [])
+        self.assertTrue(all(self.r_member in m.roles for m in ghosts))
+
+    def test_roles_por_encima_del_bot_se_avisan_y_se_reintentan(self):
+        self._leave_setup(["Kingnian"])
+        self.r_member.position = 5
+        low = discord.Role(4243, "Tank", self.guild); low.position = 1
+        self.bob.roles.append(low)
+        self.guild.me = types.SimpleNamespace(top_role=types.SimpleNamespace(position=3))
+        self.assertEqual(run(self.cog.check_leavers()), 1)
+        self.assertEqual(self.bob.roles, [self.r_member])                           # solo se pudo sacar el de abajo
+        field = self.alerts.sent[-1].embeds[0].fields[0][1]
+        self.assertIn(f"<@&{self.r_member.id}>", field)
+        self.assertIn("por encima", field)
+        self.assertEqual(gdb.get_alert(self.db, self.bob.id)["status"], "strip_failed")
+        self.guild.me = types.SimpleNamespace(top_role=types.SimpleNamespace(position=10))   # le suben el rol al bot
+        n_msgs = len(self.alerts.sent)
+        self.assertEqual(run(self.cog.check_leavers()), 0)
+        self.assertEqual(self.bob.roles, [])
+        self.assertEqual(len(self.alerts.sent), n_msgs)                             # no se repite el aviso
+        self.assertEqual(gdb.get_alert(self.db, self.bob.id)["status"], "roles_removed")
+
+    def test_si_discord_rechaza_el_cambio_se_reintenta(self):
+        self._leave_setup(["Kingnian"])
+        real = self.bob.remove_roles
+
+        async def denied(*roles, reason=None):
+            raise discord.Forbidden("no")
+        self.bob.remove_roles = denied
+        self.assertEqual(run(self.cog.check_leavers()), 1)
+        self.assertIn(self.r_member, self.bob.roles)
+        self.assertEqual(gdb.get_alert(self.db, self.bob.id)["status"], "strip_failed")
+        self.bob.remove_roles = real
+        run(self.cog.check_leavers())
+        self.assertEqual(self.bob.roles, [])
+        self.assertEqual(gdb.get_alert(self.db, self.bob.id)["status"], "roles_removed")
+
     def test_si_vuelve_a_la_guild_se_borra_el_aviso(self):
         self._leave_setup(["Kingnian"])
         run(self.cog.check_leavers())

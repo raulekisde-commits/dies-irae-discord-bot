@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS guildcheck_settings (
 CREATE TABLE IF NOT EXISTS guild_leave_alerts (
     discord_id INTEGER PRIMARY KEY,
     char_name  TEXT NOT NULL,
-    status     TEXT NOT NULL,            -- pending | kicked | ignored
+    status     TEXT NOT NULL,            -- pending | kicked | ignored | roles_removed | strip_failed
     channel_id INTEGER,
     message_id INTEGER,
     created_at TEXT NOT NULL,
@@ -412,6 +412,25 @@ def clear_alerts(db_path: str, discord_ids: Iterable[int]) -> int:
     try:
         with write_tx(conn):
             return sum(conn.execute("DELETE FROM guild_leave_alerts WHERE discord_id=?", (i,)).rowcount for i in ids)
+    finally:
+        conn.close()
+
+
+def alert_ids_with_status(db_path: str, status: str) -> Set[int]:
+    init_schema(db_path)
+    conn = connect(db_path)
+    try:
+        return {int(r["discord_id"]) for r in conn.execute("SELECT discord_id FROM guild_leave_alerts WHERE status=?", (status,))}
+    finally:
+        conn.close()
+
+
+def set_alert_status(db_path: str, discord_id: int, status: str) -> None:
+    init_schema(db_path)
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            conn.execute("UPDATE guild_leave_alerts SET status=?, handled_at=? WHERE discord_id=?", (status, utcnow_iso(), discord_id))
     finally:
         conn.close()
 
