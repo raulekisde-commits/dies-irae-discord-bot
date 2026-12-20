@@ -39,6 +39,8 @@ MAX_EXPORT_BYTES = 2_000_000
 LEAVE_CHECK_MINUTES = 30
 NEW_LINK_DAYS = 5                  # /miembros poca-asistencia: los vinculados hace 5 días o menos van aparte
 LEAVE_CONFIRM_PER_ROUND = 10       # consultas a la API por ronda para confirmar el gremio actual
+LEAVE_RECHECK_SECONDS = 6 * 3600   # la API dijo que sigue en Smogg/Smogged: no se lo vuelve a consultar por 6 h (así la ronda avanza)
+LEAVE_RETRY_SECONDS = 3600         # la API no respondió por esa persona: se reintenta en 1 h
 ROSTER_DROP_GUARD = 0.7            # si la lista de la guild baja de golpe más de un 30 %, esa ronda no se avisa nada
 NO_MENTIONS = discord.AllowedMentions.none()
 # Guilds para /miembros cambiar-guild (mismo formato que ALBION_EXTRA_GUILDS en bot.py: "Nombre:ID,...").
@@ -144,6 +146,7 @@ class GuildCheckCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot, db_path: str, guild_id: int):
         self.bot, self.db_path, self.guild_id = bot, db_path, guild_id
+        self._leave_skip: dict = {}             # discord_id → time.monotonic() hasta el que no se lo vuelve a consultar a la API
 
     async def cog_load(self):
         await self.run(gdb.init_schema)
@@ -984,49 +987,88 @@ class GuildCheckCog(commands.Cog):
         except Exception:
             traceback.print_exc()
             return 0
+        failed = await self.run(gdb.alert_ids_with_status, "strip_failed")
+        now = time.monotonic()
+        self._leave_skip = {u: t for u, t in self._leave_skip.items() if t > now}
         sent, checked = 0, 0
         for uid, rs in by_user.items():
-            if uid in inside or uid in alerted or uid in guests or uid in moving or uid in pending:
+            if uid in inside or uid in guests or uid in moving or uid in pending:
                 continue
             member = guild.get_member(uid)
             if member is None or getattr(member, "bot", False) or _is_admin(member) or can_admin_registro(member):
                 continue
-            if checked >= LEAVE_CONFIRM_PER_ROUND:
-                break
+            if uid in alerted:
+                if uid in failed:                                               # ya confirmado: se reintenta sin consultar la API ni avisar de nuevo
+                    await self._retry_strip(guild, member, rs[0].char_name)
+                continue
+            if uid in self._leave_skip or checked >= LEAVE_CONFIRM_PER_ROUND:
+                continue
             checked += 1
             current = await reg._current_guild(rs[0])                           # se confirma con la API antes de avisar
-            if current is None or (current and reg.is_own_guild(current)):
+            if current is None:
+                self._leave_skip[uid] = now + LEAVE_RETRY_SECONDS
+                continue
+            if current and reg.is_own_guild(current):                           # la lista y la API no coinciden: se lo deja por unas horas
+                self._leave_skip[uid] = now + LEAVE_RECHECK_SECONDS            # para que las rondas siguientes revisen a los demás
                 continue
             await self._strip_leaver(guild, channel, member, rs[0].char_name, current)
             sent += 1
         return sent
 
     @staticmethod
-    def _removable_roles(guild, member) -> list:
-        """Roles que el bot puede sacar: no @everyone, no los de integraciones, y solo los que están por debajo de su rol más alto."""
+    def _split_roles(guild, member) -> tuple:
+        """(roles que el bot puede sacar, roles que no puede por estar a la altura de su rol más alto o por encima).
+        Nunca entran @everyone ni los roles de integraciones."""
         top = getattr(getattr(getattr(guild, "me", None), "top_role", None), "position", None)
-        out = []
+        out, blocked = [], []
         for r in getattr(member, "roles", []):
             if r.id == guild.id or getattr(r, "managed", False):
                 continue
             if top is not None and getattr(r, "position", 0) >= top:
+                blocked.append(r)
                 continue
             out.append(r)
-        return out
+        return out, blocked
+
+    @classmethod
+    def _removable_roles(cls, guild, member) -> list:
+        """Roles que el bot puede sacar: no @everyone, no los de integraciones, y solo los que están por debajo de su rol más alto."""
+        return cls._split_roles(guild, member)[0]
+
+    async def _remove_leaver_roles(self, guild, member, char_name: str) -> tuple:
+        """Saca los roles que puede. Devuelve (texto del resultado, True si todo salió bien)."""
+        roles, blocked = self._split_roles(guild, member)
+        parts, ok = [], not blocked
+        if roles:
+            try:
+                await member.remove_roles(*roles, reason=f"Salió de la guild de Albion ({char_name})")
+                parts.append(f"Se le sacaron **{len(roles)}** rol(es): " + " ".join(f"<@&{r.id}>" for r in roles))
+            except discord.Forbidden:
+                parts.append("⚠️ Discord no me dejó sacarle los roles (permiso «Gestionar roles»). Lo reintento cada "
+                             f"{LEAVE_CHECK_MINUTES} min.")
+                ok = False
+            except Exception as exc:
+                parts.append(f"⚠️ No pude sacarle los roles ({type(exc).__name__}). Lo reintento cada {LEAVE_CHECK_MINUTES} min.")
+                ok = False
+        if blocked:
+            parts.append("⚠️ No puedo sacar " + " ".join(f"<@&{r.id}>" for r in blocked) +
+                         ": están a la altura de mi rol o por encima. Subí mi rol en Ajustes del servidor → Roles; lo reintento solo.")
+        return ("\n".join(parts) or "No tenía roles para sacar."), ok
+
+    async def _retry_strip(self, guild, member, char_name: str) -> None:
+        """Salida ya avisada en la que no se pudieron sacar todos los roles: se reintenta en silencio hasta que salga bien."""
+        result, ok = await self._remove_leaver_roles(guild, member, char_name)
+        if not ok:
+            return
+        await self.run(gdb.set_alert_status, member.id, "roles_removed")
+        reg = self.reg()
+        if reg is not None:
+            await reg.audit_log(f"🚪 <@{member.id}> (**{discord.utils.escape_markdown(char_name)}**): reintento de sacarle los roles. {result}")
 
     async def _strip_leaver(self, guild, channel, member, char_name: str, current: str) -> None:
         """Salió de la guild de Albion: se le sacan los roles de Discord y queda registrado en el canal de avisos."""
         esc = discord.utils.escape_markdown
-        roles = self._removable_roles(guild, member)
-        result = "No tenía roles para sacar."
-        if roles:
-            try:
-                await member.remove_roles(*roles, reason=f"Salió de la guild de Albion ({char_name})")
-                result = f"Se le sacaron **{len(roles)}** rol(es): " + " ".join(f"<@&{r.id}>" for r in roles)
-            except discord.Forbidden:
-                result = "⚠️ No pude sacarle los roles (revisá que mi rol esté por encima)."
-            except Exception as exc:
-                result = f"⚠️ No pude sacarle los roles ({type(exc).__name__})."
+        result, ok = await self._remove_leaver_roles(guild, member, char_name)
         emb = discord.Embed(title="🚪 Salió de la guild de Albion", color=discord.Color.orange())
         emb.description = (f"<@{member.id}> ({esc(member.display_name)})\nPersonaje: **{esc(char_name)}**\n"
                            f"Gremio actual: {('**' + esc(current) + '**') if current else 'sin gremio'}")
@@ -1039,7 +1081,7 @@ class GuildCheckCog(commands.Cog):
         except Exception:
             traceback.print_exc()
         await self.run(gdb.add_alert, member.id, char_name, channel.id, msg_id)          # una sola vez por salida
-        await self.run(gdb.close_alert, msg_id, "roles_removed", 0)
+        await self.run(gdb.set_alert_status, member.id, "roles_removed" if ok else "strip_failed")
         reg = self.reg()
         if reg is not None:
             await reg.audit_log(f"🚪 <@{member.id}> (**{esc(char_name)}**) salió de la guild de Albion: {result}")
