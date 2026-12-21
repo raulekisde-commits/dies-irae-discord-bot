@@ -136,6 +136,22 @@ class StatsCommandTests(KBBase):
         run(self.cog.stats.callback(self.cog, i2, None))
         self.assertIn("Esperá", i2.text)
 
+    def test_stats_avisa_pensando_antes_de_juntar_los_datos(self):
+        # Juntar los datos tarda: si no se responde antes de 3 s, Discord da la interacción por vencida.
+        i = self.inter(self.mem)
+        visto, old = [], kc.kb.player_stats
+
+        def spy(*a, **k):
+            visto.append(i.response.is_done())
+            return old(*a, **k)
+        kc.kb.player_stats = spy
+        try:
+            run(self.cog.stats.callback(self.cog, i, None))
+        finally:
+            kc.kb.player_stats = old
+        self.assertEqual(visto, [True])
+        self.assertEqual(i.response.sent[-1][1]["file"].filename, "stats.png")
+
     def test_rango_por_prioridad(self):
         import discord
         R = lambda rid: discord.Role(rid, "r", self.guild)
