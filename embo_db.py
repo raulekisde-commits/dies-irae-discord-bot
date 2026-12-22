@@ -33,7 +33,21 @@ CREATE TABLE IF NOT EXISTS embo_movements (
     created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_embo_movements_user ON embo_movements(user_id);
+-- Tramos del log de embotelladas que alguien vio completos (recolector, web o /eco embo cargar-dia), por guild.
+-- Un día de una guild está completo si un tramo (o varios pegados) lo cubre de 00:00 a 00:00 (UTC).
+CREATE TABLE IF NOT EXISTS embo_windows (
+    guild_tag  TEXT NOT NULL,              -- '' = Smogg, 'smogged' = Smogged (igual que Movement.guild_tag)
+    from_ts    TEXT NOT NULL,              -- 'YYYY-MM-DD HH:MM:SS' UTC
+    to_ts      TEXT NOT NULL,
+    source     TEXT NOT NULL,              -- recolector | web | manual | discord
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (guild_tag, from_ts, to_ts)
+);
 """
+
+# Las dos guilds: la clave de guild ('' para Smogg) y el nombre que se muestra.
+GUILD_TAGS = ("", "smogged")
+GUILD_NAMES = {"": "Smogg", "smogged": "Smogged"}
 
 
 class EmboError(ValueError):
@@ -150,6 +164,107 @@ def loaded_days(db_path: str, days) -> set:
         conn.close()
 
 
+def key_tag(request_key: str) -> str:
+    """Guild de un movimiento importado por su clave: 'embomov:<fecha>|jugador|motivo|cantidad|n' es Smogg (''),
+    con '|<guild>' al final es la otra guild."""
+    last = request_key.rsplit("|", 1)[-1]
+    return "" if last.isdigit() else last
+
+
+def loaded_guild_days(db_path: str, days, exclude_kinds=()) -> set:
+    """De los días dados, los pares (guild_tag, día) que ya tienen algún movimiento del log cargado.
+    A diferencia de loaded_days, distingue la guild: que Smogg tenga cargado un día no dice nada de Smogged.
+    exclude_kinds: no contar los movimientos de esos tipos (ej. 'import_web': lo que trajo el recolector puede ser parte del día)."""
+    days = sorted(set(days))
+    if not days:
+        return set()
+    init_schema(db_path)
+    conn = connect(db_path)
+    try:
+        q = ",".join("?" * len(days))
+        ex = tuple(exclude_kinds)
+        rows = conn.execute(f"SELECT request_key FROM embo_movements "
+                            f"WHERE request_key LIKE 'embomov:%' AND substr(request_key, 9, 10) IN ({q})"
+                            + (f" AND kind NOT IN ({','.join('?' * len(ex))})" if ex else ""), [*days, *ex]).fetchall()
+        return {(key_tag(r["request_key"]), r["request_key"][8:18]) for r in rows}
+    finally:
+        conn.close()
+
+
+def loaded_counts(db_path: str, since_day: str) -> dict:
+    """{(guild_tag, día): movimientos cargados} desde since_day ("YYYY-MM-DD")."""
+    init_schema(db_path)
+    conn = connect(db_path)
+    try:
+        out: dict = {}
+        for r in conn.execute("SELECT request_key FROM embo_movements WHERE request_key LIKE 'embomov:%' "
+                              "AND substr(request_key, 9, 10) >= ?", (since_day,)):
+            k = (key_tag(r["request_key"]), r["request_key"][8:18])
+            out[k] = out.get(k, 0) + 1
+        return out
+    finally:
+        conn.close()
+
+
+def add_windows(db_path: str, windows) -> int:
+    """Guarda tramos vistos completos: [(guild_tag, desde, hasta, origen)] con fechas 'YYYY-MM-DD HH:MM:SS' UTC.
+    Los repetidos no se duplican. Devuelve cuántos eran nuevos."""
+    clean = []
+    for tag, a, b, src in windows:
+        a, b = str(a)[:19], str(b)[:19]
+        if tag in GUILD_TAGS and len(a) == 19 and len(b) == 19 and a <= b:
+            clean.append((tag, a, b, str(src or "")[:20]))
+    if not clean:
+        return 0
+    init_schema(db_path)
+    conn = connect(db_path)
+    try:
+        with write_tx(conn):
+            now = utcnow_iso()
+            n = 0
+            for tag, a, b, src in clean:
+                n += conn.execute("INSERT OR IGNORE INTO embo_windows(guild_tag, from_ts, to_ts, source, created_at) VALUES (?,?,?,?,?)",
+                                  (tag, a, b, src, now)).rowcount
+            return n
+    finally:
+        conn.close()
+
+
+def _next_day(day: str) -> str:
+    from datetime import date, timedelta
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+def covered_days(db_path: str, days, tags=GUILD_TAGS) -> set:
+    """Pares (guild_tag, día) que algún tramo guardado cubre entero (de 00:00:00 a las 00:00:00 del día siguiente, UTC).
+    Tramos que se pisan o se tocan se juntan antes de mirar."""
+    days = sorted(set(days))
+    if not days:
+        return set()
+    init_schema(db_path)
+    lo, hi = f"{days[0]} 00:00:00", f"{_next_day(days[-1])} 00:00:00"
+    conn = connect(db_path)
+    try:
+        out = set()
+        for tag in tags:
+            rows = conn.execute("SELECT from_ts, to_ts FROM embo_windows WHERE guild_tag = ? AND to_ts >= ? AND from_ts <= ? "
+                                "ORDER BY from_ts, to_ts", (tag, lo, hi)).fetchall()
+            merged: list = []
+            for r in rows:
+                a, b = r["from_ts"], r["to_ts"]
+                if merged and a <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], b)
+                else:
+                    merged.append([a, b])
+            for d in days:
+                start, end = f"{d} 00:00:00", f"{_next_day(d)} 00:00:00"
+                if any(a <= start and b >= end for a, b in merged):
+                    out.add((tag, d))
+        return out
+    finally:
+        conn.close()
+
+
 def history(db_path: str, user_id: int, limit: int = 15) -> List[Tuple[str, int, int, str, str]]:
     """(fecha, delta, balance_after, kind, reason) más recientes primero."""
     init_schema(db_path)
@@ -185,6 +300,7 @@ class Movement:
     amount: int          # con signo: Deposit +, Withdrawal −
     src: str = ""        # archivo de origen (log de Smogg / de Smogged): las repeticiones se cuentan por archivo
     guild: str = ""      # columna Guild (la agrega AlbionRecolector); si falta, la guild sale del adjunto (src)
+    nth: int = 0         # número de repetición ya calculado (filas que llegan de la web); 0 = contarlo en este archivo
 
     @property
     def guild_tag(self) -> str:
@@ -280,7 +396,8 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
     el mismo archivo dos veces, el mismo log en los dos adjuntos, o el mismo día por el import histórico y por el diario,
     no lo carga de nuevo.
     Con only_day ("YYYY-MM-DD") se ignoran las filas de otros días; con before_day, las de ese día en adelante;
-    con skip_days, las de esos días (ya cargados), que se informan en already_days.
+    con skip_days, las de esos días (ya cargados), que se informan en already_days. skip_days puede traer días sueltos
+    ("YYYY-MM-DD": las dos guilds) o pares (guild_tag, día): así un día cargado de Smogg no saltea el log de Smogged.
     Todo en una sola transacción."""
     res = ImportResult()
     seen: dict = {}
@@ -293,6 +410,7 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
         if not m.guild_tag:
             b = f"{m.when}|{m.player.casefold()}|{m.reason.casefold()}|{m.amount}"
             k = cnt[(m.src, b)] = cnt.get((m.src, b), 0) + 1
+            k = m.nth or k
             main_keys.add(f"embomov:{b}|{k}")
     conn = connect(db_path)
     try:
@@ -301,13 +419,14 @@ def import_movements(db_path: str, movements: List[Movement], name_to_user: dict
                 if (only_day and m.day != only_day) or (before_day and m.day >= before_day):
                     res.skipped_days += 1
                     continue
-                if skip_days and m.day in skip_days:
+                if skip_days and (m.day in skip_days or (m.guild_tag, m.day) in skip_days):
                     res.already_days.add(m.day)
                     continue
                 res.rows += 1
                 res.days.add(m.day)
                 base = f"{m.when}|{m.player.casefold()}|{m.reason.casefold()}|{m.amount}"
                 n = seen[(m.src, base)] = seen.get((m.src, base), 0) + 1
+                n = m.nth or n
                 key = f"embomov:{base}|{n}" if not m.guild_tag else f"embomov:{base}|{n}|{m.guild_tag}"   # el día queda en la misma posición (loaded_days)
                 if m.guild_tag and f"embomov:{base}|{n}" not in main_keys and conn.execute(
                         "SELECT 1 FROM embo_movements WHERE request_key=?", (f"embomov:{base}|{n}",)).fetchone():

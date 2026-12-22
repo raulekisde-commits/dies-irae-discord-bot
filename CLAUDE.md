@@ -30,7 +30,7 @@
   atómicas usan `dbutil.write_tx` (`BEGIN IMMEDIATE`). Base: `bot_data.sqlite3` (`BOT_DB_PATH`). No leerla ni subirla.
 - Permisos y IDs de roles compartidos: solo en `permisos.py` (lo vigila `tests/test_permisos.py`).
 - Integración con la web Smogg: `compoweb.py` (`_smogg_post`, descubre Supabase leyendo `config.js` de la web),
-  `ctaweb.py`, `statsweb.py`, `focoweb.py`, `webaccess.py`. Firmas en `API-CONTRACTS.md` del ecosistema:
+  `ctaweb.py`, `statsweb.py`, `focoweb.py`, `webaccess.py`, `emboweb.py` (embotelladas: filas del recolector/web, foto de balances y cobros; migración v42). Firmas en `API-CONTRACTS.md` del ecosistema:
   no cambiar nombres de parámetros `p_*`.
 - Variables de entorno: ver `.env.example` y `grep -oh 'os.getenv("[A-Z_]*' *.py`.
 
