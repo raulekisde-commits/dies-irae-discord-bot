@@ -26,7 +26,6 @@ CLOSE_DELAY_SECONDS = 5
 SALE_CLOSE_DELAY_SECONDS = 120          # después de confirmar una venta, el canal del ticket se borra solo a los 2 minutos
 GOLD = 0xF1C40F
 SALE_SPIN_MIN = 4_000_000          # quien confirma ventas gana 1 tirada de Wujupón por cada 4M acumulados (el resto queda para la próxima)
-SALE_SPIN_DAILY_CAP = 10           # tope de tiradas por ventas por persona y por día (UTC); lo que pase no se acumula
 
 
 def is_core(member) -> bool:
@@ -763,7 +762,7 @@ class GuildShopCog(commands.Cog):
         try:
             import wujupon_db as wdb
             won, after, rest = await wcog.run(wdb.add_sale_progress, actor_id=self.bot.user.id if self.bot.user else 0, user_id=actor_id,
-                                              amount=p.gross, threshold=SALE_SPIN_MIN, daily_cap=SALE_SPIN_DAILY_CAP, request_key=f"gshop-sale:{t.id}",
+                                              amount=p.gross, threshold=SALE_SPIN_MIN, request_key=f"gshop-sale:{t.id}",
                                               reason=f"Ventas Guild Shop acumuladas (#{t.id}, cada {eco.format_amount(SALE_SPIN_MIN)})")
         except Exception:
             traceback.print_exc()
