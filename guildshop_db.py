@@ -225,6 +225,15 @@ def open_ticket_of(db_path: str, guild_id: int, buyer_id: int) -> Optional[Ticke
         conn.close()
 
 
+def open_tickets(db_path: str) -> list:
+    """(ticket, canal) de todos los tickets abiertos."""
+    conn = connect(db_path)
+    try:
+        return [(int(r["id"]), int(r["channel_id"])) for r in conn.execute("SELECT id, channel_id FROM gshop_tickets WHERE status = 'open'")]
+    finally:
+        conn.close()
+
+
 def close_ticket(db_path: str, ticket_id: int, actor_id: int) -> bool:
     """Cierra sin transacción. False si ya no estaba abierto (otro vendedor llegó primero)."""
     conn = connect(db_path)

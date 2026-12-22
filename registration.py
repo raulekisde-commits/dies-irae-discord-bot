@@ -26,6 +26,7 @@ from deposits import is_council
 from permisos import is_council_or_admin as can_manage
 
 from permisos import STAFF_ROLE_ID
+from rolesmgmt import masivo_role_problem
 
 
 def can_admin_registro(member) -> bool:
@@ -42,6 +43,7 @@ GAMEINFO_BASES = [
     ("Asia", "https://gameinfo-sgp.albiononline.com"),
 ]
 HTTP_TIMEOUT = 20
+ROSTER_DROP_GUARD = 0.7            # si la lista de una guild hermana baja de golpe más de un 30 %, esa ronda no se saca su rol
 HTTP_RETRIES = 2                          # reintentos ante errores temporales del servidor de Albion
 HTTP_RETRY_DELAY = 1.5
 RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -252,6 +254,7 @@ class RegistrationCog(commands.Cog):
         self.albion_guild_id = (albion_guild_id or "").strip()
         # Guilds hermanas (ej. Smogged): se tratan igual que la principal (registro, lista, avisos); su gente recibe un rol con su nombre.
         self.extra_guilds: List[Tuple[str, str]] = [(n.strip(), i.strip()) for n, i in (extra_guilds or []) if n and n.strip() and i and i.strip()]
+        self._dropped_guilds: set = set()           # guilds hermanas cuya lista bajó de golpe en la última actualización
         self._fresh_guilds: set = set()             # guilds (casefold) cuya lista se bajó bien en la última actualización
         self.member_role_id = int(member_role_id or 0)
         self.public_role_id = int(public_role_id or 0)
@@ -360,13 +363,18 @@ class RegistrationCog(commands.Cog):
             return False
         fresh = {self.required_guild.casefold()}
         combined = list(main)
+        self._dropped_guilds = set()
         for gname, gid in self.extra_guilds:
+            before = sum(1 for c in self.roster.values() if (c.guild or "").casefold() == gname.casefold())
             got = await self._fetch_guild_members(gid, gname, errors)
             if got is None:
                 got = [c for c in self.roster.values() if (c.guild or "").casefold() == gname.casefold()]
                 print(f"⚠️ Registro: no pude actualizar la lista de {gname}; uso la anterior ({len(got)} jugadores).")
             else:
                 fresh.add(gname.casefold())
+                if len(got) < before * ROSTER_DROP_GUARD:
+                    self._dropped_guilds.add(gname.casefold())
+                    print(f"⚠️ Registro: la lista de {gname} bajó de {before} a {len(got)}; esta ronda no se le saca el rol a nadie.")
             combined.extend(got)
         roster: Dict[str, Character] = {}
         for c in combined:
@@ -563,7 +571,7 @@ class RegistrationCog(commands.Cog):
                     m = guild.get_member(uid)
                     if m is not None and not getattr(m, "bot", False) and role not in m.roles:
                         await m.add_roles(role, reason=f"Su personaje está en la guild {gname}")
-                for m in list(role.members):
+                for m in ([] if gf in self._dropped_guilds else list(role.members)):
                     if m.id not in want and (m.id not in pending or m.id in moving):
                         await m.remove_roles(role, reason=f"Su personaje no está en la guild {gname}")
             except discord.Forbidden:
@@ -1477,11 +1485,16 @@ class RegistrationCog(commands.Cog):
         guild = interaction.guild
         roles = [guild.get_role(i) for i, _n in m["roles"]]
         roles = [r for r in roles if r is not None and not getattr(r, "managed", False)]
+        denied = [r for r in roles if masivo_role_problem(guild, interaction.user, r, "dar")]
+        roles = [r for r in roles if r not in denied]
         missing = [n for i, n in m["roles"] if guild.get_role(i) is None]
         try:
             if roles:
                 await member.add_roles(*roles, reason=f"Recuperado por {interaction.user}")
             results.append(f"✅ {len(roles)} rol(es) devuelto(s)." + (f" No existen más: {', '.join(missing)}." if missing else ""))
+            if denied:
+                results.append(f"⚠️ No devueltos ({', '.join(r.name for r in denied)}): dan permisos de moderación o están por encima de tu rol "
+                               "o del mío. Los tiene que dar a mano alguien con permiso.")
         except discord.Forbidden:
             results.append("⚠️ No pude devolver los roles: mi rol tiene que estar por encima de ellos.")
         except Exception as exc:

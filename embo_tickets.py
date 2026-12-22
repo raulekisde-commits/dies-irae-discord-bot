@@ -16,7 +16,9 @@ import embo_db
 import embo_tickets_db as etdb
 from guildshop import safe_channel_name
 from permisos import COUNCIL_ROLE_ID
+from ticket_canales import close_orphans
 
+OWN_TICKET_TEXT = "❌ No podés aceptar tu propio ticket. Lo tiene que atender otra persona del **Council**."
 NO_MENTIONS = discord.AllowedMentions.none()
 PING = discord.AllowedMentions(roles=True, users=True, everyone=False)
 CLOSE_DELAY_SECONDS = 8
@@ -142,6 +144,7 @@ class EmboTicketsCog(commands.Cog):
     def __init__(self, bot: commands.Bot, db_path: str, guild_id: int):
         self.bot, self.db_path, self.guild_id = bot, db_path, guild_id
         self.close_delay = CLOSE_DELAY_SECONDS
+        self._open_locks: dict = {}                # usuario -> Lock: un doble envío no abre dos tickets
 
     async def cog_load(self):
         await self.run(etdb.init_schema)
@@ -243,6 +246,12 @@ class EmboTicketsCog(commands.Cog):
         return emb
 
     async def _create_ticket(self, interaction: discord.Interaction, kind: str, amount: int):
+        async with self._open_locks.setdefault(interaction.user.id, asyncio.Lock()):
+            if await self._existing(interaction):
+                return
+            await self._create_ticket_locked(interaction, kind, amount)
+
+    async def _create_ticket_locked(self, interaction: discord.Interaction, kind: str, amount: int):
         guild, user = interaction.guild, interaction.user
         perms = dict(view_channel=True, send_messages=True, attach_files=True, read_message_history=True)
         overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False), user: discord.PermissionOverwrite(**perms)}
@@ -278,6 +287,27 @@ class EmboTicketsCog(commands.Cog):
             return await interaction.followup.send("❌ No pude abrir el ticket. Probá de nuevo.", ephemeral=True)
         await interaction.followup.send(f"✅ Ticket abierto: {channel.mention}", ephemeral=True)
 
+    # ---------- canal borrado a mano ----------
+    async def _close_gone(self, ticket_id: int):
+        await self.run(etdb.close_ticket, ticket_id, self.bot.user.id if self.bot.user else 0, "channel_deleted")
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        try:
+            ticket = await self.run(etdb.get_by_channel, channel.id)
+            if ticket is not None and ticket.status == "open":
+                await self._close_gone(ticket.id)
+        except Exception:
+            traceback.print_exc()
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Cierra los tickets cuyo canal se borró mientras el bot estaba apagado."""
+        try:
+            await close_orphans(self.bot, self.guild_id, await self.run(etdb.open_tickets), self._close_gone)
+        except Exception:
+            traceback.print_exc()
+
     # ---------- botones del ticket (solo Council) ----------
     async def _council_ticket(self, interaction: discord.Interaction) -> Optional[etdb.Ticket]:
         if interaction.guild is None or not is_council(interaction.user):
@@ -296,6 +326,8 @@ class EmboTicketsCog(commands.Cog):
         ticket = await self._council_ticket(interaction)
         if ticket is None:
             return
+        if ticket.user_id == interaction.user.id:
+            return await _reply(interaction, OWN_TICKET_TEXT)
         default = ticket.amount
         if ticket.kind == "debt":                                # la deuda puede haber cambiado desde que se abrió
             balance = await self.run(embo_db.get_balance, ticket.user_id)
@@ -312,6 +344,8 @@ class EmboTicketsCog(commands.Cog):
         except etdb.EmboTicketError as exc:
             return await _reply(interaction, f"❌ {exc}")
         ticket = await self.run(etdb.get_ticket, ticket_id)
+        if ticket is not None and ticket.user_id == interaction.user.id:
+            return await _reply(interaction, OWN_TICKET_TEXT)
         res = await self.run(etdb.settle, ticket_id, interaction.user.id, qty, price)
         if res.status == "invalid":
             return await _reply(interaction, f"❌ {res.message}")

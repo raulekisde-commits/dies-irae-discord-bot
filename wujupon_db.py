@@ -1238,8 +1238,9 @@ def take_spins_debt(db_path: str, *, actor_id: int, user_id: int, count: int, re
 
 
 def add_sale_progress(db_path: str, *, actor_id: int, user_id: int, amount: int, threshold: int,
-                      request_key: str, reason: str) -> Tuple[int, int, int]:
+                      request_key: str, reason: str, daily_cap: Optional[int] = None) -> Tuple[int, int, int]:
     """Suma `amount` al acumulado de ventas de `user_id`; por cada `threshold` completo da 1 tirada y guarda el resto.
+    Con `daily_cap`, no da más de esa cantidad de tiradas por día (UTC); las que pasan del tope se pierden.
     Una vez por request_key. Devuelve (tiradas ganadas, tiradas resultantes, acumulado restante)."""
     if amount <= 0 or threshold <= 0:
         return 0, 0, 0
@@ -1254,6 +1255,10 @@ def add_sale_progress(db_path: str, *, actor_id: int, user_id: int, amount: int,
             acc += int(amount)
             won, acc = divmod(acc, int(threshold))
             now = utcnow_iso()
+            if daily_cap is not None:
+                today = conn.execute("SELECT COALESCE(SUM(spins), 0) AS n FROM wjp_sale_tickets WHERE user_id = ? AND substr(created_at, 1, 10) = ?",
+                                     (user_id, now[:10])).fetchone()["n"]
+                won = min(won, max(0, daily_cap - int(today)))
             conn.execute("INSERT INTO wjp_sale_progress(user_id, amount, updated_at) VALUES (?,?,?) "
                          "ON CONFLICT(user_id) DO UPDATE SET amount = excluded.amount, updated_at = excluded.updated_at",
                          (user_id, acc, now))

@@ -133,6 +133,15 @@ def discard_ticket(db_path: str, ticket_id: int) -> None:
         conn.close()
 
 
+def open_tickets(db_path: str) -> list:
+    """(ticket, canal) de todos los tickets abiertos."""
+    conn = connect(db_path)
+    try:
+        return [(int(r["id"]), int(r["channel_id"])) for r in conn.execute("SELECT id, channel_id FROM embo_tickets WHERE status = 'open'")]
+    finally:
+        conn.close()
+
+
 def close_ticket(db_path: str, ticket_id: int, actor_id: int, reason: str) -> bool:
     """Cierra el ticket. True si lo cerró ahora; False si ya estaba cerrado."""
     conn = connect(db_path)

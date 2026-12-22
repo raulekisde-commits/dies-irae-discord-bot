@@ -10,7 +10,9 @@ import deposits_db as ddb
 import economy_db as eco
 from guildshop import safe_channel_name
 from permisos import COUNCIL_ROLE_ID, is_council_or_admin as can_manage
+from ticket_canales import close_orphans
 
+OWN_TICKET_TEXT = "❌ No podés aceptar tu propio ticket. Lo tiene que atender otra persona del **Council**."
 NO_MENTIONS = discord.AllowedMentions.none()
 PING = discord.AllowedMentions(roles=True, users=True, everyone=False)
 CLOSE_DELAY_SECONDS = 5
@@ -200,6 +202,7 @@ class DepositsCog(commands.Cog):
     def __init__(self, bot: commands.Bot, db_path: str, guild_id: int):
         self.bot, self.db_path, self.guild_id = bot, db_path, guild_id
         self.close_delay = CLOSE_DELAY_SECONDS
+        self._open_locks: dict = {}                # usuario -> Lock: un doble envío no abre dos tickets
 
     async def cog_load(self):
         await self.run(ddb.init_schema)
@@ -340,12 +343,16 @@ class DepositsCog(commands.Cog):
         except ddb.DepositError as exc:
             return await _reply(interaction, f"❌ {exc}")
         await interaction.response.defer(ephemeral=True)
-        existing = await self.run(ddb.open_ticket_of, interaction.guild.id, interaction.user.id, "buy")
-        if existing is not None:
-            return await interaction.followup.send(f"ℹ️ Ya tenés un ticket de compra abierto: <#{existing.channel_id}>.", ephemeral=True)
         await self._create_ticket(interaction, "buy", amount)
 
     async def _create_ticket(self, interaction: discord.Interaction, kind: str, amount: int):
+        async with self._open_locks.setdefault(interaction.user.id, asyncio.Lock()):
+            existing = await self.run(ddb.open_ticket_of, interaction.guild.id, interaction.user.id, kind)
+            if existing is not None:
+                return await interaction.followup.send(f"ℹ️ Ya tenés un ticket abierto: <#{existing.channel_id}>.", ephemeral=True)
+            await self._create_ticket_locked(interaction, kind, amount)
+
+    async def _create_ticket_locked(self, interaction: discord.Interaction, kind: str, amount: int):
         guild, user = interaction.guild, interaction.user
         perms = dict(view_channel=True, send_messages=True, attach_files=True, read_message_history=True)
         overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False), user: discord.PermissionOverwrite(**perms)}
@@ -448,6 +455,27 @@ class DepositsCog(commands.Cog):
         except Exception:
             pass
 
+    # ---------- canal borrado a mano ----------
+    async def _close_gone(self, ticket_id: int):
+        await self.run(ddb.close_ticket, ticket_id, self.bot.user.id if self.bot.user else 0)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        try:
+            ticket = await self.run(ddb.get_by_channel, channel.id)
+            if ticket is not None and ticket.status == "open":
+                await self._close_gone(ticket.id)
+        except Exception:
+            traceback.print_exc()
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Cierra los tickets cuyo canal se borró mientras el bot estaba apagado."""
+        try:
+            await close_orphans(self.bot, self.guild_id, await self.run(ddb.open_tickets), self._close_gone)
+        except Exception:
+            traceback.print_exc()
+
     # ---------- cerrar (solo Council) ----------
     async def on_close(self, interaction: discord.Interaction):
         if interaction.guild is None:
@@ -487,6 +515,9 @@ class DepositsCog(commands.Cog):
         if ticket.processed:
             await _reply(interaction, "ℹ️ En este ticket ya se hizo el movimiento de Wuju Coins.")
             return None
+        if ticket.user_id == interaction.user.id:
+            await _reply(interaction, OWN_TICKET_TEXT)
+            return None
         return ticket
 
     async def _publish_log(self, op_id: str):
@@ -516,6 +547,8 @@ class DepositsCog(commands.Cog):
             return await _reply(interaction, "❌ Este ticket ya no está disponible.")
         if ticket.processed:
             return await _reply(interaction, "ℹ️ En este ticket ya se retiraron los Wuju Coins.")
+        if ticket.user_id == interaction.user.id:
+            return await _reply(interaction, OWN_TICKET_TEXT)
         try:
             amount = ddb.parse_amount(text)
         except ddb.DepositError as exc:
@@ -563,6 +596,8 @@ class DepositsCog(commands.Cog):
             return await _reply(interaction, "❌ Este ticket ya no está disponible.")
         if ticket.processed:
             return await _reply(interaction, "ℹ️ En este ticket ya se agregaron los Wuju Coins.")
+        if ticket.user_id == interaction.user.id:
+            return await _reply(interaction, OWN_TICKET_TEXT)
         reason = f"Compra de Wuju Coins con silver (ticket #{ticket.id})"
         try:
             op = await self.run(eco.apply_operation, kind="add", actor_id=interaction.user.id, user_ids=[ticket.user_id], amount=ticket.amount,

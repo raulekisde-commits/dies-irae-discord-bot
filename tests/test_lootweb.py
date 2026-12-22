@@ -126,6 +126,14 @@ class CogTests(Base):
         self.assertEqual(eco.get_balance(self.db, U), -120000)
         self.assertIsNone(asyncio.run(self.cog.apply_charge(Inter(), tag["id"], 0)))   # total 0: hay que modificarlo
 
+    def test_un_aviso_se_cobra_una_sola_vez_aunque_cambie_el_total(self):
+        asyncio.run(self.cog.post_notice(NOTICE))
+        tag = lw.by_notice(self.db, 7)
+        asyncio.run(self.cog.apply_charge(Inter(), tag["id"], 120000))
+        text = asyncio.run(self.cog.apply_charge(Inter(), tag["id"], 50000))
+        self.assertIn("no se repitió", text)
+        self.assertEqual(eco.get_balance(self.db, U), -120000)
+
     def test_charge_text_modified(self):
         asyncio.run(self.cog.post_notice(NOTICE))
         tag = lw.by_notice(self.db, 7)

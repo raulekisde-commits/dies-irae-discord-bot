@@ -28,6 +28,7 @@ NO_MENTIONS = discord.AllowedMentions.none()
 
 
 from permisos import role_ids as _roles
+from rolesmgmt import masivo_role_problem
 
 
 def can_define(member) -> bool:
@@ -181,7 +182,7 @@ class BombsCog(commands.Cog):
     async def crear(self, interaction: discord.Interaction, nombre: str, rol: discord.Role, caller: discord.Member):
         if not can_define(interaction.user):
             return await _say(interaction, "🔒 Solo el **Council** puede crear bombs.")
-        err = role_problem(interaction.guild, rol)
+        err = role_problem(interaction.guild, rol) or masivo_role_problem(interaction.guild, interaction.user, rol, "dar")
         if err:
             return await _say(interaction, err)
         if caller.bot:
@@ -204,7 +205,7 @@ class BombsCog(commands.Cog):
         if b is None:
             return
         if rol is not None:
-            err = role_problem(interaction.guild, rol)
+            err = role_problem(interaction.guild, rol) or masivo_role_problem(interaction.guild, interaction.user, rol, "dar")
             if err:
                 return await _say(interaction, err)
         if caller is not None and caller.bot:
