@@ -18,6 +18,7 @@ import guildshop_db as gdb
 SELLER_ROLE_ID = 1562621875597615225
 import permisos
 from permisos import COUNCIL_ROLE_ID
+from ticket_canales import close_orphans
 NO_MENTIONS = discord.AllowedMentions.none()
 PING_ROLE = discord.AllowedMentions(roles=True, users=True, everyone=False)
 TOP_LIMIT = 25
@@ -25,6 +26,7 @@ CLOSE_DELAY_SECONDS = 5
 SALE_CLOSE_DELAY_SECONDS = 120          # después de confirmar una venta, el canal del ticket se borra solo a los 2 minutos
 GOLD = 0xF1C40F
 SALE_SPIN_MIN = 4_000_000          # quien confirma ventas gana 1 tirada de Wujupón por cada 4M acumulados (el resto queda para la próxima)
+SALE_SPIN_DAILY_CAP = 10           # tope de tiradas por ventas por persona y por día (UTC); lo que pase no se acumula
 
 
 def is_core(member) -> bool:
@@ -212,6 +214,7 @@ class GuildShopCog(commands.Cog):
     def __init__(self, bot: commands.Bot, db_path: str, guild_id: int):
         self.bot, self.db_path, self.guild_id = bot, db_path, guild_id
         self.close_delay = CLOSE_DELAY_SECONDS
+        self._open_locks: dict = {}                # usuario -> Lock: un doble envío no abre dos tickets
         self.sale_close_delay = SALE_CLOSE_DELAY_SECONDS
         self._top_lock = asyncio.Lock()
         self._tasks: set = set()
@@ -575,10 +578,14 @@ class GuildShopCog(commands.Cog):
         if not items:
             return await _reply(interaction, "❌ La lista de compra no puede estar vacía.")
         await interaction.response.defer(ephemeral=True)
-        existing = await self.run(gdb.open_ticket_of, guild.id, interaction.user.id)
-        if existing is not None:
-            return await interaction.followup.send(f"ℹ️ Ya tenés un ticket abierto: <#{existing.channel_id}>.", ephemeral=True)
+        async with self._open_locks.setdefault(interaction.user.id, asyncio.Lock()):
+            existing = await self.run(gdb.open_ticket_of, guild.id, interaction.user.id)
+            if existing is not None:
+                return await interaction.followup.send(f"ℹ️ Ya tenés un ticket abierto: <#{existing.channel_id}>.", ephemeral=True)
+            await self._create_ticket_locked(interaction, items, payment)
 
+    async def _create_ticket_locked(self, interaction: discord.Interaction, items: str, payment: str):
+        guild = interaction.guild
         seller_role = guild.get_role(SELLER_ROLE_ID)
         council_role = guild.get_role(COUNCIL_ROLE_ID)
         overwrites = {
@@ -687,6 +694,27 @@ class GuildShopCog(commands.Cog):
         except Exception:
             pass
 
+    # ---------- canal borrado a mano ----------
+    async def _close_gone(self, ticket_id: int):
+        await self.run(gdb.close_ticket, ticket_id, self.bot.user.id if self.bot.user else 0)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        try:
+            ticket = await self.run(gdb.get_ticket_by_channel, channel.id)
+            if ticket is not None and ticket.status == "open":
+                await self._close_gone(ticket.id)
+        except Exception:
+            traceback.print_exc()
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Cierra los tickets cuyo canal se borró mientras el bot estaba apagado."""
+        try:
+            await close_orphans(self.bot, self.guild_id, await self.run(gdb.open_tickets), self._close_gone)
+        except Exception:
+            traceback.print_exc()
+
     # ---------- botones del ticket ----------
     async def _seller_ticket(self, interaction: discord.Interaction, need_open: bool = True) -> Optional[gdb.Ticket]:
         if interaction.guild is None or not can_sell(interaction.user):
@@ -735,7 +763,7 @@ class GuildShopCog(commands.Cog):
         try:
             import wujupon_db as wdb
             won, after, rest = await wcog.run(wdb.add_sale_progress, actor_id=self.bot.user.id if self.bot.user else 0, user_id=actor_id,
-                                              amount=p.gross, threshold=SALE_SPIN_MIN, request_key=f"gshop-sale:{t.id}",
+                                              amount=p.gross, threshold=SALE_SPIN_MIN, daily_cap=SALE_SPIN_DAILY_CAP, request_key=f"gshop-sale:{t.id}",
                                               reason=f"Ventas Guild Shop acumuladas (#{t.id}, cada {eco.format_amount(SALE_SPIN_MIN)})")
         except Exception:
             traceback.print_exc()

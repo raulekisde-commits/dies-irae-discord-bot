@@ -254,6 +254,15 @@ def mark_processed(db_path: str, ticket_id: int, amount: int, actor_id: int) -> 
         conn.close()
 
 
+def open_tickets(db_path: str) -> list:
+    """(ticket, canal) de todos los tickets abiertos."""
+    conn = connect(db_path)
+    try:
+        return [(int(r["id"]), int(r["channel_id"])) for r in conn.execute("SELECT id, channel_id FROM cm_tickets WHERE status = 'open'")]
+    finally:
+        conn.close()
+
+
 def close_ticket(db_path: str, ticket_id: int, actor_id: int) -> bool:
     """False si ya estaba cerrado (dos Council a la vez: solo uno lo cierra)."""
     conn = connect(db_path)
