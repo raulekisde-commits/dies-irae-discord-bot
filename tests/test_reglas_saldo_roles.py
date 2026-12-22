@@ -130,16 +130,10 @@ class SaldoTests(DiscordBase):
         self.ecog._apply_and_report.assert_not_called()
         self.assertIn("No se modificó ningún balance", out[-1])
 
-    def test_tiradas_por_ventas_tienen_tope_diario(self):
+    def test_tiradas_por_ventas_no_tienen_tope(self):
         wdb.init_schema(self.db)
-
-        def sale(amount, key):
-            return wdb.add_sale_progress(self.db, actor_id=1, user_id=7, amount=amount, threshold=4, request_key=key, reason="t", daily_cap=10)
-        self.assertEqual(sale(4 * 8 + 1, "a"), (8, 8, 1))
-        self.assertEqual(sale(4 * 100, "b"), (2, 10, 1))               # solo las 2 que faltaban
-        self.assertEqual(sale(4, "c"), (0, 10, 1))
-        with mock.patch.object(wdb, "utcnow_iso", lambda: "2999-01-01T00:00:00+00:00"):
-            self.assertEqual(sale(4, "d")[0], 1)                       # otro día: vuelve a ganar
+        res = wdb.add_sale_progress(self.db, actor_id=1, user_id=7, amount=4 * 100 + 1, threshold=4, request_key="a", reason="t")
+        self.assertEqual(res, (100, 100, 1))
 
 
 class RifaTests(DiscordBase):
