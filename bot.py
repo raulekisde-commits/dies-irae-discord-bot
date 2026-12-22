@@ -5486,7 +5486,7 @@ def cta_commands_text(run: dict) -> str:
     """Comandos «!» del hilo de la CTA, con una línea de qué hace cada uno (se publica al abrir el hilo)."""
     cmds = ([("`!agregartiempo [minutos]`", "suma tiempo a la inscripción (10 min si no ponés cuántos; ej: `!agregartiempo 15` o `1h`).")]
             if cta_has_timer(run) else [])
-    cmds += [("`!voice`", "quién está en el canal de voz sin anotarse y quién está anotado sin estar en voz.")]
+    cmds += [("`!voice`", "quién está en el canal de voz sin anotarse (sin contar a los de bomb) y quién está anotado sin estar en voz.")]
     if run.get("kind") != "content":
         cmds += [("`!cerrarparties <números>`", "cierra parties hasta que las demás estén completas (ej: `!cerrarparties 4 5`)."),
                  ("`!abrirparties [números]`", "abre las parties cerradas (sin números, todas; ej: `!abrirparties 5`)."),
@@ -7418,7 +7418,8 @@ async def cta_close_parties(message: discord.Message, run: dict, arg: str):
 
 
 async def cta_voice_check(message: discord.Message, run: dict):
-    """«!voice» dentro del hilo: quién está en el canal de voz de la CTA sin anotarse y quién está anotado sin estar en voz (Staff, Caller, Council)."""
+    """«!voice» dentro del hilo: quién está en el canal de voz de la CTA sin anotarse (la gente de bomb no cuenta) y quién está
+    anotado sin estar en voz (Staff, Caller, Council)."""
     import ctavoice
     if not cta_is_organizer(message.author):
         return await cta_reply_short(message, "Solo Staff, Caller y Council pueden usar `!voice`.", 8)
@@ -7426,17 +7427,22 @@ async def cta_voice_check(message: discord.Message, run: dict):
     if channel is None:
         return await cta_reply_short(message, "❌ No encuentro el canal de voz de las CTA.", 10)
     rid = int(run["id"])
-    in_voice = [m.id for m in getattr(channel, "members", []) if not getattr(m, "bot", False)]
+    people = [m for m in getattr(channel, "members", []) if not getattr(m, "bot", False)]
+    in_voice = [m.id for m in people]
     signed = {int(r["user_id"]) for r in cta_get_signups(rid)}
     if run.get("kind") != "content":                                              # Bomb y Combat Looter también cuentan como anotados
         signed |= set(cu.bomb_list(DB_PATH, rid)) | set(cu.cl_list(DB_PATH, rid))
     voice_only, signed_only = ctavoice.live_gaps(signed, in_voice)
+    bombs = {m.id for m in people if m.id in voice_only and (any(x.id == BOMB_ROLE_ID for x in m.roles)
+                                                             or cta_member_bombs(m, int(run["guild_id"])))}
+    voice_only = [u for u in voice_only if u not in bombs]
 
     def block(title, ids):
         return f"{title} (**{len(ids)}**):\n" + ("\n".join(f"• <@{u}>" for u in ids) if ids else "• nadie")
 
     text = (f"🔊 **{channel.name}**: {len(in_voice)} en voz · {len(signed)} anotados\n\n"
-            + block("🎧 En voz y **no** anotados", voice_only) + "\n\n"
+            + block("🎧 En voz y **no** anotados", voice_only)
+            + (f"\n-# 💣 Sin contar a {len(bombs)} de bomb que tampoco se anotaron" if bombs else "") + "\n\n"
             + block("📝 Anotados y **no** en voz", signed_only))
     chunks, cur = [], ""
     for line in text.split("\n"):
@@ -9950,7 +9956,7 @@ HELP_SECTIONS = [
     ("✍️ Dentro del hilo de una CTA", [
         ("`!lock @Rol` · `!unlock [@Rol]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: bloquea un rol de permiso (ej. `!lock @Healer`, también por nombre y varios separados por coma). Quien tenga ese rol solo puede anotarse en posiciones de ese rol, aunque tenga otros. Dura hasta `!unlock @Rol` (o `!unlock` para todos). El Staff igual puede anotarlo a mano. `!lock` solo muestra los bloqueos."),
         ("`!libre @Rol` · `!nolibre [@Rol]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: libera un rol de permiso (ej. `!libre @Tank`, también por nombre y varios separados por coma). Cualquiera puede anotarse en posiciones de ese rol aunque no lo tenga. El `!lock` tiene prioridad. Dura hasta `!nolibre @Rol` (o `!nolibre` para todos). `!libre` solo muestra los roles libres."),
-        ("`!voice`", "Staff, Caller, Council", "Dentro del hilo de la CTA: quién está en el canal de voz de la CTA sin estar anotado y quién está anotado (posición, Bomb o CL) sin estar en voz."),
+        ("`!voice`", "Staff, Caller, Council", "Dentro del hilo de la CTA: quién está en el canal de voz de la CTA sin estar anotado (los de bomb no cuentan) y quién está anotado (posición, Bomb o CL) sin estar en voz."),
         ("`!abrirparties [números]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: abre las parties cerradas con `cerrar_parties` aunque las demás no estén llenas (sin números, todas; ej: `!abrirparties 5`)."),
         ("`!cerrarparties <números>`", "Staff, Caller, Council", "Dentro del hilo de la CTA: cierra parties con la CTA ya abierta hasta que las demás estén completas, igual que `cerrar_parties` (ej: `!cerrarparties 4 5`). Los ya anotados se quedan."),
         ("`!agregartiempo [minutos]`", "Staff, Caller, Council", "Dentro del hilo de la CTA: suma tiempo a la inscripción abierta (10 min si no ponés cuántos; ej: `!agregartiempo 15` o `1h`). Máx. 2 horas por vez."),
