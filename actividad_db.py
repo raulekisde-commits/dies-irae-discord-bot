@@ -4,8 +4,8 @@ Solo lee lo que el bot ya guarda; lo único nuevo es `albion_fame`, una foto sem
 de Smogg y Smogged que se toma de la lista de miembros que el registro ya baja de la API (no hace llamadas extra).
 
 • CTA: se piden CTA_WEEKLY_MIN por semana, proporcional a los días evaluados (desde que entró, si entró después)
-  y nunca más que las CTA hechas. Cuenta igual que /miembros asistencias: aparece en el killboard de la CTA, o se anotó
-  y estuvo más de 20 min en el canal de voz. Se muestran por separado las dos formas.
+  y nunca más que las CTA hechas. Cuenta igual que /miembros asistencias (guildcheck_db.ATTEND_RULE): sin killboard, los
+  anotados; con killboard, solo quienes aparecen en él. Se muestran por separado las dos formas.
 • Content (/content y splits hechos a mano), orbes (core, vortex, araña, dragones) y fama del juego son puntajes aparte:
   no cambian si cumple o no con las CTA.
 • /ausencia y la actividad en Discord (economía) solo se mencionan: no cambian ningún número."""
@@ -170,7 +170,7 @@ class Ficha:
     dias: float = 0.0
     cta_hechas: int = 0
     cta_kb: int = 0                                 # CTA en cuyo killboard aparece
-    cta_anotado: int = 0                            # CTA sin killboard propio pero anotado + 20 min en voz
+    cta_anotado: int = 0                            # CTA sin killboard cargado a las que se anotó
     cta_anotado_total: int = 0                      # CTA a las que se anotó (estuviera o no)
     cta_pedidas: int = 0
     skips: int = 0
@@ -296,29 +296,17 @@ def build(db_path: str, guild_id: int, user_ids: Iterable[int], start: Optional[
         def inside(f: Ficha, when: Optional[datetime]) -> bool:
             return when is not None and (f.desde is None or when >= f.desde) and when < end
 
-        # ---------- CTA (killboard o anotado + voz) ----------
+        # ---------- CTA (con killboard: quien aparece; sin killboard: los anotados) ----------
         has_kb = _has(conn, "kb_players") and _has(conn, "kb_battles")
-        has_pos, has_voice = _has(conn, "cta_positions"), _has(conn, "cta_voice_sessions")
+        has_pos = _has(conn, "cta_positions")
         first_cta = None
         for cta_id, when in _runs(conn, guild_id, "cta", end):
             first_cta = first_cta or when
-            in_kb: Set[int] = set()
-            if has_kb:
-                for p in conn.execute("SELECT p.name_norm FROM kb_players p JOIN kb_battles b ON b.battle_id=p.battle_id WHERE b.cta_id=?", (cta_id,)):
-                    uid = owner.get(gdb.norm(p["name_norm"]))
-                    if uid is not None:
-                        in_kb.add(uid)
-            signed = {int(p["user_id"]) for p in conn.execute("SELECT user_id FROM cta_positions WHERE cta_id=?", (cta_id,))} if has_pos else set()
-            voice: Dict[int, float] = {}
-            if has_voice and signed:
-                for v in conn.execute("SELECT user_id, joined_at, left_at FROM cta_voice_sessions WHERE cta_id=?", (cta_id,)):
-                    a, b = _dt(v["joined_at"]), (_dt(v["left_at"]) if v["left_at"] else now)
-                    if a and b:
-                        voice[int(v["user_id"])] = voice.get(int(v["user_id"]), 0.0) + max(0.0, (b - a).total_seconds())
+            in_kb, signed, kb_loaded = gdb.cta_people(conn, cta_id, owner)
             for uid, f in fichas.items():
                 went_kb = uid in in_kb
-                went_voice = uid in signed and voice.get(uid, 0.0) > gdb.ATTEND_VOICE_SECS
-                if went_kb or went_voice:
+                went_signed = not kb_loaded and uid in signed
+                if went_kb or went_signed:
                     _seen(f, when, "CTA")
                 if not inside(f, when):
                     continue
@@ -326,7 +314,7 @@ def build(db_path: str, guild_id: int, user_ids: Iterable[int], start: Optional[
                 f.cta_anotado_total += uid in signed
                 if went_kb:
                     f.cta_kb += 1
-                elif went_voice:
+                elif went_signed:
                     f.cta_anotado += 1
 
         # ---------- /content ----------
@@ -554,7 +542,7 @@ def sugerencias_guild(semanas: List[Dict[int, Ficha]], main_guild: str, sister_g
 # Excel
 # ============================================================
 COLUMNS = ["Personaje", "Discord ID", "Guild", "Ingreso", "Días en la guild", "Nivel", "Cumple CTA", "CTA asistidas",
-           "CTA pedidas", "% CTA", "CTA por killboard", "CTA solo anotado (+20 min voz)", "CTA anotado (total)", "CTA hechas",
+           "CTA pedidas", "% CTA", "CTA por killboard", "CTA sin killboard (anotado)", "CTA anotado (total)", "CTA hechas",
            "Skips", "/content", "Splits (sin CTA)", "Orbes", "Puntos orbes", "Fama PvE", "Fama PvP (kill)", "Fama crafteo",
            "Fama recolección", "Fama total", "Fama desde", "Kills", "Muertes", "Asistencias (kb)", "VODs", "Nota coach",
            "Última actividad", "Fuente", "Días sin actividad", "Última conexión Albion", "Ausencias", "Ausencia activa hasta",

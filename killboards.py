@@ -1235,7 +1235,7 @@ class KillboardCog(commands.Cog):
             emb.add_field(name="🔆 Foco donado", value=f"**{fdb.fmt_short(foco_total)}** en **{foco_n}** donación(es)",
                           inline=False)
         cta = None
-        try:                                          # killboard, o anotado + más de 20 min en el canal de voz (guildcheck_db)
+        try:                                          # regla: guildcheck_db.ATTEND_RULE
             import guildcheck_db as gdb
             chars = await self.run(gdb.chars_by_user)
             ws, we = gdb.week_bounds(0)

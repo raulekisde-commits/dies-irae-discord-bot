@@ -112,20 +112,30 @@ class GuildCheckTests(DiscordBase):
         finally:
             conn.close()
 
-    def test_asistencia_anotado_y_voz_o_killboard(self):
+    def test_asistencia_anotados_sin_killboard_y_killboard_saca_a_los_que_no_aparecen(self):
         start, end = gdb.week_bounds(-1)
         a, b = self.alice.id, self.bob.id
-        self._cta(1, start + timedelta(hours=20), [a, b], voice=[a])               # Alice: anotada+voz ✔ · Bob: solo anotado ✘
+        self._cta(1, start + timedelta(hours=20), [a, b], voice=[a])               # sin killboard: cuentan los dos anotados
         self._cta(2, start + timedelta(days=1), [b], kb=["zabonin"])               # Bob: anotado+killboard ✔
         self._cta(3, start + timedelta(days=2), [], voice=[a])                     # en voz sin anotarse: no cuenta
         n, att = gdb.cta_attendance(self.db, GUILD_ID, start, end, gdb.chars_by_user(self.db))
         self.assertEqual(n, 3)
-        self.assertEqual(att, {a: 1, b: 1})
-        self._cta(4, start + timedelta(days=3), [a], voice=[a], minutes=15)        # anotada pero solo 15 min en voz: no cuenta
+        self.assertEqual(att, {a: 1, b: 2})
+        self._cta(4, start + timedelta(days=3), [a, b], voice=[a], kb=["zabonin"])  # anotada y en voz, pero no aparece en el killboard: no cuenta
         self._cta(5, start + timedelta(days=4), [], kb=["Kingnian"])               # killboard sin anotarse: cuenta
         n, att = gdb.cta_attendance(self.db, GUILD_ID, start, end, gdb.chars_by_user(self.db))
-        self.assertEqual((n, att), (5, {a: 2, b: 1}))
+        self.assertEqual((n, att), (5, {a: 2, b: 3}))
         self.assertEqual(gdb.cta_attendance(self.db, GUILD_ID, None, None, gdb.chars_by_user(self.db), user_id=a)[1], {a: 2})
+        self._cta(6, start + timedelta(days=5), [a, b])
+        conn = connect(self.db)
+        try:
+            conn.execute("UPDATE cta_runs SET status='cancelled' WHERE id=6")       # cancelada: no cuenta para nadie
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(gdb.cta_attendance(self.db, GUILD_ID, start, end, gdb.chars_by_user(self.db)), (5, {a: 2, b: 3}))
+        pres = gdb.cta_presence(self.db, GUILD_ID, gdb.chars_by_user(self.db))      # misma regla en /miembros poca-asistencia
+        self.assertEqual([p for _w, p in pres], [{a, b}, {b}, {b}, {a}])            # la 3 no tiene anotados ni killboard: no se evalúa
 
     def test_poca_asistencia_con_killboard_cta_y_vods(self):
         now = datetime.now(timezone.utc)

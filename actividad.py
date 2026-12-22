@@ -199,8 +199,7 @@ class ActividadCog(commands.Cog):
         counts: Dict[str, int] = {}
         for f in rows:
             counts[f.nivel] = counts.get(f.nivel, 0) + 1
-        resumen = [f"Se piden **{adb.CTA_WEEKLY_MIN} CTA por semana** (proporcional si entró después o si hubo menos CTA). "
-                   "Cuenta si aparece en el killboard o si se anotó y estuvo más de 20 min en voz.",
+        resumen = [f"Se piden **{adb.CTA_WEEKLY_MIN} CTA por semana** (proporcional si entró después o si hubo menos CTA). " + gdb.ATTEND_RULE,
                    "Content, orbes y fama son puntajes aparte. /ausencia y la actividad en Discord solo se mencionan: no cambian nada.", ""]
         resumen += [f"{adb.NIVELES[k][0]} {adb.NIVELES[k][1]}: **{counts[k]}**" for k in adb.NIVELES if counts.get(k)] or ["Nadie con esos filtros."]
         if sin_pj:
@@ -263,7 +262,7 @@ class ActividadCog(commands.Cog):
         pct = f" ({f.cta_total * 100 // f.cta_pedidas}%)" if f.cta_pedidas else ""
         emb.add_field(name="⚔️ CTA", inline=False,
                       value=(f"Asistidas **{f.cta_total}/{f.cta_pedidas}**{pct} · {'✅ cumple' if f.cumple else '❌ no cumple'}\n"
-                             f"🗡️ killboard {f.cta_kb} · 📝 solo anotado (+20 min voz) {f.cta_anotado} · anotado en total {f.cta_anotado_total}"
+                             f"🗡️ killboard {f.cta_kb} · 📝 anotado sin killboard {f.cta_anotado} · anotado en total {f.cta_anotado_total}"
                              f" de {f.cta_hechas} CTA hechas · skips {f.skips}"))
         emb.add_field(name="🎯 Content", value=f"/content {f.content} · splits sin CTA {f.splits}", inline=True)
         emb.add_field(name="🔮 Orbes", value=f"{f.orbes} ({f.orbes_pts} pts)", inline=True)
