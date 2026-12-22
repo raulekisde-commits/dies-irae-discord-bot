@@ -5,7 +5,7 @@
   /miembros fuera-discord    En la guild y sin Discord vinculado (con o sin el archivo exportado; no lista alters).
   /miembros inactivos        Más de N días sin conectarse a Albion (según el último archivo de la guild subido).
   /miembros kick-lista       Candidatos a expulsar por motivo: inactivos, poca asistencia a CTA, faltan VODs; marca quién tiene /ausencia.
-  /miembros asistencias      Asistencias a CTA por semana o de una persona (killboard, o anotado + 20 min en voz).
+  /miembros asistencias      Asistencias a CTA por semana o de una persona (anotados; con killboard, solo quienes aparecen).
   /miembros antiguedad       Registrados: tag, personaje, días desde que se registraron y VODs subidos desde entonces.
   /miembros cambiar-guild    Pasa a alguien entre Smogg y Smogged: actualiza el registro y el rol (no lo toma como salida mientras se cambia).
   /miembros limpiar-registros Libera el personaje de quienes siguen en el Discord sin rol Miembro (con confirmación).
@@ -385,7 +385,7 @@ class GuildCheckCog(commands.Cog):
         if not n_ctas:
             lines.append("ℹ️ No hubo CTAs esa semana: no se evalúa.")
         else:
-            lines.append("Cuenta si aparece en el killboard o si se anotó y estuvo más de 20 min en el canal de voz.")
+            lines.append(gdb.ATTEND_RULE)
             lines += [f"• <@{m.id}> · **{n}/{need_cta}** CTA{tags(m)}" for m, n in order(low_cta, lambda mx: mx[1])] or ["✅ Nadie."]
 
         lines += ["", f"**🎥 Faltan VODs de coaching: menos de {cdb.WEEKLY_MIN} (solo Observación) ({len(low_vods)})**"]
@@ -401,7 +401,7 @@ class GuildCheckCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         guild = interaction.guild
         chars = await self.run(gdb.chars_by_user)
-        rule = "Cuenta si aparece en el killboard o si se anotó y estuvo más de 20 min en el canal de voz."
+        rule = gdb.ATTEND_RULE
         if persona is not None:
             ws, we = gdb.week_bounds(0)
             ps, pe = gdb.week_bounds(-1)
@@ -450,9 +450,10 @@ class GuildCheckCog(commands.Cog):
         pool = [m for m in role.members if not getattr(m, "bot", False) and not _is_admin(m) and not can_admin_registro(m) and m.id not in guests]
         chars = await self.run(gdb.chars_by_user)
         regs = await self.run(gdb.registered_at_by_user)
-        ctas = await self.run(gdb.kb_cta_presence, guild.id, chars)
+        ctas = await self.run(gdb.cta_presence, guild.id, chars)
         if not ctas:
-            return await interaction.followup.send("ℹ️ Todavía no hay CTA con killboard cargado: no hay nada que comparar.")
+            return await interaction.followup.send("ℹ️ Todavía no hay CTA cerradas con anotados o killboard: no hay nada que comparar.")
+        kbs = await self.run(gdb.kb_cta_presence, guild.id, chars)
         signups = await self.run(gdb.cta_signups, guild.id)
         esc = discord.utils.escape_markdown
         low, new, no_char = [], [], 0
@@ -475,8 +476,8 @@ class GuildCheckCog(commands.Cog):
 
         def stats(m, since) -> str:
             """Killboard N/total (%) · anotado a /cta N/total (%) · VODs, todo desde que entró."""
-            kb_tot = sum(1 for when, _p in ctas if when >= since)
-            kb_in = sum(1 for when, present in ctas if when >= since and m.id in present)
+            kb_tot = sum(1 for when, _p in kbs if when >= since)
+            kb_in = sum(1 for when, present in kbs if when >= since and m.id in present)
             cta_tot = sum(1 for when, _s in signups if when >= since)
             cta_in = sum(1 for when, signed in signups if when >= since and m.id in signed)
             pct = lambda a, b: f"{a * 100 // b}%" if b else "—"
@@ -494,7 +495,7 @@ class GuildCheckCog(commands.Cog):
             return f"\n   🟡 **Tiene /ausencia** hasta <t:{int(datetime.fromisoformat(a['hasta']).timestamp())}:D>" + (f": «{txt}»" if txt else "")
 
         lines = [f"⚔️ **Poca asistencia a CTA** · se piden **{gdb.CTA_WEEKLY_MIN} por semana**, contadas desde que lo reclutaron o vinculó su cuenta de Albion",
-                 f"Solo cuentan las CTA con killboard cargado (desde <t:{_ts(ctas[0][0])}:D>, **{len(ctas)}** CTA). "
+                 f"{gdb.ATTEND_RULE} Desde <t:{_ts(ctas[0][0])}:D>, **{len(ctas)}** CTA. "
                  "Si entró hace poco, se le pide la parte proporcional.",
                  "🗡️ killboard = CTA con killboard en las que aparece / CTA con killboard desde que entró · "
                  "📝 /cta = CTA a las que se anotó / CTA hechas desde que entró · 🎥 VODs subidos desde que entró.",
@@ -519,7 +520,7 @@ class GuildCheckCog(commands.Cog):
             lines.append("✅ Nadie está por debajo.")
         for g, rows in by_guild(low):
             lines += [f"**🏰 {esc(g)} ({len(rows)})**"]
-            lines += [f"• {who(m, char)} · pedidas **{need}** · vinculado <t:{_ts(since)}:R>\n   {stats(m, since)}{tag(m)}"
+            lines += [f"• {who(m, char)} · asistió a **{a}** · pedidas **{need}** · vinculado <t:{_ts(since)}:R>\n   {stats(m, since)}{tag(m)}"
                       for m, since, char, a, need, _n in rows] + [""]
         if new:
             lines += ["", f"**🆕 Vinculados hace {NEW_LINK_DAYS} días o menos ({len(new)})** · no se evalúan todavía"]
@@ -1167,7 +1168,7 @@ class GuildCheckCog(commands.Cog):
             f"💤 **Inactivos**: más de {gdb.INACTIVE_DAYS} días sin conectarse (según el último archivo de la guild).\n"
             f"👢 **Lista para expulsar**: semana anterior; inactivos, menos de {gdb.CTA_WEEKLY_MIN} CTA, menos de {cdb.WEEKLY_MIN} VODs. Marca quién tiene /ausencia.\n"
             "🚪 **Salieron de la guild**: registrados que ya no están en la guild, con listas para expulsar.\n"
-            "🛡️ **Asistencias CTA**: semana en curso; killboard o anotado + 20 min en voz.\n\n"
+            "🛡️ **Asistencias CTA**: semana en curso; anotados al /cta y, si hay killboard, solo quienes aparecen.\n\n"
             "Con opciones (archivo, días, semana en curso): `/miembros ...`"))
         await interaction.response.send_message(embed=emb, view=PanelView(self, interaction.user.id), ephemeral=True)
 
@@ -1193,7 +1194,7 @@ class GuildCheckCog(commands.Cog):
     async def kick_lista_cmd(self, interaction: discord.Interaction, semana: Optional[app_commands.Choice[str]] = None):
         await self.do_kick_lista(interaction, getattr(semana, "value", semana) or "anterior")
 
-    @miembros_g.command(name="asistencias", description="(Staff) Asistencias a CTA por semana (killboard o anotado + 20 min en voz)")
+    @miembros_g.command(name="asistencias", description="(Staff) Asistencias a CTA por semana (anotados; con killboard, solo quienes aparecen)")
     @app_commands.describe(semana="Semana (lunes a domingo, hora UTC). Por defecto la en curso",
                            persona="Ver solo a una persona: esta semana, la anterior y el total")
     @app_commands.choices(semana=[app_commands.Choice(name="En curso", value="actual"), app_commands.Choice(name="Anterior", value="anterior")])
@@ -1209,7 +1210,7 @@ class GuildCheckCog(commands.Cog):
                             servidor: Optional[app_commands.Choice[str]] = None, publico: bool = False):
         await hist.Historial(self.bot).run(interaction, nombre, getattr(servidor, "value", servidor), publico)
 
-    @miembros_g.command(name="poca-asistencia", description="(Staff) Lista pública: menos de 7 CTA por semana desde que entraron (killboards)")
+    @miembros_g.command(name="poca-asistencia", description="(Staff) Lista pública: menos de 7 CTA por semana desde que entraron")
     async def poca_asistencia_cmd(self, interaction: discord.Interaction):
         await self.do_poca_asistencia(interaction)
 

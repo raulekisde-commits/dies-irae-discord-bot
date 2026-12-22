@@ -3,8 +3,8 @@
 • Última conexión: se toma del archivo que exporta Albion con la lista de la guild ("Character Name" / "Last Seen" / "Roles").
   Cada vez que se sube (en /miembros o como lista de conectados de una CTA) se reemplaza la foto completa.
   "Last Seen" viene en UTC con formato MM/DD/YYYY HH:MM:SS; "Online" = la hora en que se subió el archivo.
-• Asistencia a CTA: cuenta si la persona aparece en el killboard de esa CTA (personaje registrado o alter)
-  o si estaba ANOTADA en la composición y estuvo más de 20 minutos en el canal de voz.
+• Asistencia a CTA (regla única, `cta_people`): sin killboard cargado cuentan todos los ANOTADOS; con killboard cargado
+  cuentan solo quienes aparecen en él (personaje registrado o alter). Las canceladas no cuentan.
 • Avisos de salida de la guild: uno por persona; se borra cuando el personaje vuelve a figurar en la guild."""
 import csv
 import io
@@ -204,14 +204,28 @@ def owner_of_names(chars: Dict[int, Set[str]]) -> Dict[str, int]:
 
 
 # ---------- asistencia a CTA ----------
-ATTEND_VOICE_SECS = 20 * 60          # anotado + más de 20 min en el canal de voz de la CTA
+ATTEND_RULE = "Sin killboard cuentan todos los anotados al /cta; con killboard, solo quienes aparecen en él. Las canceladas no cuentan."
+
+
+def cta_people(conn, cta_id: int, owner: Dict[str, int]) -> Tuple[Set[int], Set[int], bool]:
+    """(usuarios en el killboard, anotados, si hay killboard) de una CTA. Un killboard sin ningún jugador es como no tenerlo."""
+    in_kb: Set[int] = set()
+    has_kb = False
+    if _has_table(conn, "kb_players") and _has_table(conn, "kb_battles"):
+        for r in conn.execute("SELECT p.name_norm FROM kb_players p JOIN kb_battles b ON b.battle_id=p.battle_id WHERE b.cta_id=?", (cta_id,)):
+            has_kb = True
+            uid = owner.get(norm(r["name_norm"]))
+            if uid is not None:
+                in_kb.add(uid)
+    signed = ({int(r["user_id"]) for r in conn.execute("SELECT user_id FROM cta_positions WHERE cta_id=?", (cta_id,))}
+              if _has_table(conn, "cta_positions") else set())
+    return in_kb, signed, has_kb
 
 
 def cta_attendance(db_path: str, guild_id: int, start: Optional[datetime], end: Optional[datetime], chars: Dict[int, Set[str]],
-                   min_voice_secs: int = ATTEND_VOICE_SECS, user_id: Optional[int] = None) -> Tuple[int, Dict[int, int]]:
-    """(CTAs del período, {usuario: CTAs con asistencia}). start/end None = desde siempre / hasta ahora.
-    Asistencia = aparece en el killboard de la CTA (personaje registrado o alter) o se anotó y estuvo más de 20 min en el canal de voz.
-    Solo CTAs normales cerradas (no /content ni canceladas). user_id: calcula solo para esa persona (más rápido)."""
+                   user_id: Optional[int] = None) -> Tuple[int, Dict[int, int]]:
+    """(CTAs del período, {usuario: CTAs con asistencia}). start/end None = desde siempre / hasta ahora. Regla: ATTEND_RULE.
+    Solo CTAs normales cerradas (no /content ni canceladas). user_id: calcula solo para esa persona."""
     owner = owner_of_names(chars)
     conn = connect(db_path)
     try:
@@ -228,28 +242,12 @@ def cta_attendance(db_path: str, guild_id: int, start: Optional[datetime], end: 
         if "kind" in cols:
             sql += " AND kind='cta'"
         runs = [int(r["id"]) for r in conn.execute(sql, args)]
-        has_pos, has_voice = _has_table(conn, "cta_positions"), _has_table(conn, "cta_voice_sessions")
-        has_kb = _has_table(conn, "kb_players") and _has_table(conn, "kb_battles")
-        uf, ua = (" AND user_id=?", (user_id,)) if user_id is not None else ("", ())
         counts: Dict[int, int] = {}
-        now = datetime.now(timezone.utc)
         for cta_id in runs:
-            present: Set[int] = set()
-            if has_kb:
-                for r in conn.execute("SELECT p.name_norm FROM kb_players p JOIN kb_battles b ON b.battle_id=p.battle_id WHERE b.cta_id=?", (cta_id,)):
-                    uid = owner.get(norm(r["name_norm"]))
-                    if uid is not None:
-                        present.add(uid)
-            if has_pos and has_voice:
-                signed = {int(r["user_id"]) for r in conn.execute(f"SELECT user_id FROM cta_positions WHERE cta_id=?{uf}", (cta_id, *ua))}
-                if signed:
-                    secs: Dict[int, float] = {}
-                    for r in conn.execute(f"SELECT user_id, joined_at, left_at FROM cta_voice_sessions WHERE cta_id=?{uf}", (cta_id, *ua)):
-                        stop = _dt(r["left_at"]) if r["left_at"] else now
-                        secs[int(r["user_id"])] = secs.get(int(r["user_id"]), 0.0) + max(0.0, (stop - _dt(r["joined_at"])).total_seconds())
-                    present |= {u for u in signed if secs.get(u, 0.0) > min_voice_secs}
+            in_kb, signed, has_kb = cta_people(conn, cta_id, owner)
+            present = in_kb if has_kb else signed
             if user_id is not None:
-                present &= {user_id}
+                present = present & {user_id}
             for uid in present:
                 counts[uid] = counts.get(uid, 0) + 1
         return len(runs), counts
@@ -257,7 +255,28 @@ def cta_attendance(db_path: str, guild_id: int, start: Optional[datetime], end: 
         conn.close()
 
 
-# ---------- poca asistencia desde que entró (solo killboards cargados) ----------
+# ---------- poca asistencia desde que entró ----------
+def cta_presence(db_path: str, guild_id: int, chars: Dict[int, Set[str]]) -> List[Tuple[datetime, Set[int]]]:
+    """[(cierre de la CTA, {usuarios que asistieron})] de las CTA normales cerradas, ordenadas por fecha. Regla: ATTEND_RULE.
+    Las que no tienen killboard ni anotados guardados no entran: no hay con qué evaluarlas."""
+    owner = owner_of_names(chars)
+    conn = connect(db_path)
+    try:
+        if not _has_table(conn, "cta_runs"):
+            return []
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(cta_runs)")}
+        sql = ("SELECT id, closes_at FROM cta_runs WHERE guild_id=? AND status='closed'"
+               + (" AND kind='cta'" if "kind" in cols else "") + " ORDER BY closes_at")
+        out: List[Tuple[datetime, Set[int]]] = []
+        for r in conn.execute(sql, (guild_id,)).fetchall():
+            in_kb, signed, has_kb = cta_people(conn, int(r["id"]), owner)
+            if has_kb or signed:
+                out.append((_dt(r["closes_at"]), in_kb if has_kb else signed))
+        return out
+    finally:
+        conn.close()
+
+
 def kb_cta_presence(db_path: str, guild_id: int, chars: Dict[int, Set[str]]) -> List[Tuple[datetime, Set[int]]]:
     """[(cierre de la CTA, {usuarios en su killboard})] de las CTA normales cerradas que tienen al menos un killboard cargado,
     ordenadas por fecha. Solo cuenta el killboard (personaje registrado o alter), no la voz."""
@@ -315,9 +334,9 @@ def registered_at_by_user(db_path: str) -> Dict[int, Tuple[datetime, str]]:
 
 def attendance_since(ctas: List[Tuple[datetime, Set[int]]], user_id: int, since: datetime, now: datetime,
                      weekly: int = CTA_WEEKLY_MIN) -> Optional[Tuple[int, int, int]]:
-    """(asistencias, pedidas, CTA con killboard) desde `since` (o desde el primer killboard cargado, si es posterior).
-    Pedidas = `weekly` por semana, proporcional a los días, y nunca más que las CTA con killboard del período.
-    None = todavía no hay nada que evaluar (sin CTA con killboard o menos de un día)."""
+    """(asistencias, pedidas, CTA evaluadas) desde `since` (o desde la primera CTA evaluada, si es posterior).
+    Pedidas = `weekly` por semana, proporcional a los días, y nunca más que las CTA evaluadas del período.
+    None = todavía no hay nada que evaluar (sin CTA evaluadas o menos de un día)."""
     if not ctas:
         return None
     start = max(since, ctas[0][0])

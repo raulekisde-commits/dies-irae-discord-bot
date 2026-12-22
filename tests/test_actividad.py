@@ -104,17 +104,24 @@ class ActividadTests(DiscordBase):
         finally:
             conn.close()
 
-    def _semana(self, base_id, start, alice_kb, alice_voice, bob_kb):
-        """7 CTA en la semana: Alice va por killboard a las primeras `alice_kb` y anotada+voz a las siguientes `alice_voice`."""
+    def _semana(self, base_id, start, alice_kb, sin_kb, bob_kb):
+        """7 CTA en la semana: Alice va por killboard a las primeras `alice_kb`; las `sin_kb` siguientes no tienen killboard (cuentan los anotados)."""
         a, b = self.alice.id, self.bob.id
         for n in range(7):
             kb = (["Kingnian"] if n < alice_kb else []) + (["zabonin"] if n < bob_kb else [])
-            voice = [a] if alice_kb <= n < alice_kb + alice_voice else []
-            self._run(base_id + n, start + timedelta(hours=10 + 20 * n), signed=[a, b], voice=voice, kb=kb)
+            kb = [] if alice_kb <= n < alice_kb + sin_kb else (kb or ["Otro"])
+            self._run(base_id + n, start + timedelta(hours=10 + 20 * n), signed=[a, b], kb=kb)
+
+    def test_sin_killboard_cuentan_los_anotados(self):
+        a, b = self.alice.id, self.bob.id
+        self._run(1, self.ws + timedelta(hours=10), signed=[a, b])                    # sin killboard: los dos
+        self._run(2, self.ws + timedelta(hours=30), signed=[a, b], voice=[a], kb=["zabonin"])   # Alice no aparece: se la saca
+        f = adb.build(self.db, GUILD_ID, [a, b], self.ws, self.we, self.now)
+        self.assertEqual([(f[u].cta_kb, f[u].cta_anotado, f[u].cta_total) for u in (a, b)], [(0, 1, 1), (1, 1, 2)])
 
     def test_cta_separadas_content_orbes_y_ausencia(self):
         a, b = self.alice.id, self.bob.id
-        self._semana(100, self.ws, alice_kb=4, alice_voice=2, bob_kb=7)
+        self._semana(100, self.ws, alice_kb=4, sin_kb=2, bob_kb=7)
         self._run(200, self.ws + timedelta(days=2), kind="content", signed=[a])
         conn = connect(self.db)
         try:
@@ -139,7 +146,7 @@ class ActividadTests(DiscordBase):
     def test_inactivo_y_nuevo(self):
         a, b = self.alice.id, self.bob.id
         self._ingreso(b, 3)
-        self._semana(100, self.ws, alice_kb=0, alice_voice=0, bob_kb=0)
+        self._semana(100, self.ws, alice_kb=0, sin_kb=0, bob_kb=0)
         conn = connect(self.db)
         try:
             conn.execute("DELETE FROM cta_positions")
@@ -154,8 +161,8 @@ class ActividadTests(DiscordBase):
         rdb.set_guild(self.db, b, "Smogged", 1)
         self._ingreso(b, 60)
         w2s, w2e = gdb.week_bounds(-2, self.now)
-        self._semana(100, self.ws, alice_kb=0, alice_voice=0, bob_kb=7)
-        self._semana(300, w2s, alice_kb=1, alice_voice=0, bob_kb=7)
+        self._semana(100, self.ws, alice_kb=0, sin_kb=0, bob_kb=7)
+        self._semana(300, w2s, alice_kb=1, sin_kb=0, bob_kb=7)
         weeks = [adb.build(self.db, GUILD_ID, [a, b], s, e, self.now) for s, e in ((self.ws, self.we), (w2s, w2e))]
         sug = adb.sugerencias_guild(weeks, "Smogg", "Smogged")
         self.assertEqual([f.user_id for f in sug["subir"]], [b])
@@ -171,7 +178,7 @@ class ActividadTests(DiscordBase):
 
     def test_excel(self):
         a, b = self.alice.id, self.bob.id
-        self._semana(100, self.ws, alice_kb=2, alice_voice=0, bob_kb=7)
+        self._semana(100, self.ws, alice_kb=2, sin_kb=0, bob_kb=7)
         f = adb.build(self.db, GUILD_ID, [a, b], self.ws, self.we, self.now)
         data = adb.to_xlsx(adb.ordenar(f.values(), self.now), {"subir": [], "bajar": [f[a]]}, "t", self.now)
         import io
@@ -216,7 +223,7 @@ class ActividadCogTests(ActividadTests):
         self.assertIn("🔒", i.text)
 
     def test_ranking_publico_con_excel(self):
-        self._semana(100, self.ws, alice_kb=2, alice_voice=1, bob_kb=7)
+        self._semana(100, self.ws, alice_kb=2, sin_kb=1, bob_kb=7)
         i = self.inter(self.staff)
         run(self.cog.ranking.callback(self.cog, i))
         _c, kw = i.response.sent[-1]
@@ -233,7 +240,7 @@ class ActividadCogTests(ActividadTests):
         self.assertTrue(run(view.interaction_check(self.inter(self.alice))))   # cualquiera puede pasar de página
 
     def test_ficha_jugador(self):
-        self._semana(100, self.ws, alice_kb=2, alice_voice=1, bob_kb=7)
+        self._semana(100, self.ws, alice_kb=2, sin_kb=1, bob_kb=7)
         i = self.inter(self.staff)
         run(self.cog.jugador.callback(self.cog, i, self.alice))
         emb = i.response.sent[-1][1]["embed"]
