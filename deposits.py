@@ -302,13 +302,14 @@ class DepositsCog(commands.Cog):
             f"💰 **¿Seguro que querés retirar?**\n"
             f"Tu balance: **{self.money(balance)}**.\n"
             f"¿No querés seguir apostando? Seguro lo duplicás apostando 😉\n\n"
-            f"⏳ Si abrís el ticket, no vas a poder abrir otro por **8 horas**.",
+            f"⏳ Si abrís el ticket, no vas a poder abrir otro por **{ddb.SELL_COOLDOWN_DAYS} días**.",
             view=ConfirmSellView(self, interaction.user.id), ephemeral=True, allowed_mentions=NO_MENTIONS)
 
     @staticmethod
     def _cooldown_text(seconds: int) -> str:
         h, m = divmod((seconds + 59) // 60, 60)
-        left = f"{h} h {m} min" if h else f"{m} min"
+        d, h = divmod(h, 24)
+        left = f"{d} d {h} h {m} min" if d else f"{h} h {m} min" if h else f"{m} min"
         return f"⏳ Tenés cooldown para cobrar balance. Podés volver a abrir un ticket de cobro en **{left}**."
 
     async def confirm_sell_open(self, interaction: discord.Interaction):

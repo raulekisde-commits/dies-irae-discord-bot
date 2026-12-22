@@ -523,7 +523,7 @@ class CambioMonedaTests(DiscordBase):
         run(view.children[0].callback(self.inter(self.alice)))
         self.assertEqual(len(self.guild.created_channels), 1)
 
-    def test_sell_cooldown_of_8_hours_after_opening_a_ticket(self):
+    def test_sell_cooldown_of_5_days_after_opening_a_ticket(self):
         self.fund(self.alice, 5000)
         self.open_sell()
         ch = self.last_channel()
@@ -534,12 +534,12 @@ class CambioMonedaTests(DiscordBase):
         conn.close()
         i = self.open_sell()
         self.assertIn("Tenés cooldown para cobrar balance", i.text)
-        self.assertRegex(i.text, r"\d h \d+ min")
+        self.assertRegex(i.text, r"\d d \d+ h \d+ min")
         self.assertEqual(len(self.guild.created_channels), 1)
         # otra persona no se ve afectada
         self.fund(self.bob, 100)
         self.assertIn("Ticket abierto", self.open_sell(self.bob).text)
-        # pasadas 8 horas puede volver a abrir
+        # pasados 5 días puede volver a abrir
         conn = ddb.connect(self.db)
         conn.execute("UPDATE cm_tickets SET created_at='2000-01-01T00:00:00+00:00' WHERE user_id=?", (self.alice.id,))
         conn.commit()
@@ -790,7 +790,7 @@ class CambioMonedaTests(DiscordBase):
         self.press("on_close", self.council, ch)
         self.assertTrue(ch.deleted)
         self.assertEqual(ddb.get_by_channel(self.db, ch.id).status, "closed")
-        self.assertGreater(ddb.sell_cooldown_remaining(self.db, GUILD_ID, self.alice.id), 0)    # cerrarlo NO devuelve las 8 h
+        self.assertGreater(ddb.sell_cooldown_remaining(self.db, GUILD_ID, self.alice.id), 0)    # cerrarlo NO devuelve el cooldown
         self.open_sell()                                                                      # volver a abrir: sigue el cooldown
         self.assertIsNone(ddb.open_ticket_of(self.db, GUILD_ID, self.alice.id, "sell"))
 
