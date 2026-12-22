@@ -1,4 +1,4 @@
-"""Pruebas de Wujupón (gachapon), balance de embo y la carta «Cancelar cooldown de cobro».
+"""Pruebas de Wujupón (gachapon), balance de embo y la carta «Cooldown de cobro −24 h».
 
 Lógica con SQLite real y capa de Discord con el stub (sin red). NO prueban la API real de Discord.
 """
@@ -603,11 +603,30 @@ class SellCooldownTests(DbBase):
                      (GUILD_ID, 1000 + uid, uid, "sell", "closed", when))
         conn.close()
 
-    def test_carta_cancela_el_cooldown(self):
-        self._open_ticket(5)
-        self.assertGreater(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 0)
+    def _use_card(self, key="r"):
         cid = wdb.give_card(self.db, actor_id=1, user_id=5, prize_key="sell_cooldown", reason="t")
-        self.assertEqual(wdb.redeem(self.db, card_id=cid, user_id=5, details="", request_key="r", guild_id=GUILD_ID).status, "auto")
+        return wdb.redeem(self.db, card_id=cid, user_id=5, details="", request_key=key, guild_id=GUILD_ID)
+
+    def test_cooldown_de_5_dias(self):
+        self._open_ticket(5, ago_hours=119)
+        self.assertAlmostEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 3600, delta=10)
+        self._open_ticket(6, ago_hours=121)
+        self.assertEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 6), 0)
+
+    def test_carta_resta_24_horas(self):
+        self._open_ticket(5, ago_hours=1)
+        r = self._use_card("r1")
+        self.assertEqual(r.status, "auto")
+        self.assertIn("24 h", r.message)
+        self.assertAlmostEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), (119 - 24) * 3600, delta=10)
+        self._use_card("r2")                                          # varias cartas se acumulan
+        self.assertAlmostEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), (119 - 48) * 3600, delta=10)
+
+    def test_carta_con_menos_de_24_horas_lo_termina(self):
+        self._open_ticket(5, ago_hours=100)
+        r = self._use_card()
+        self.assertEqual(r.status, "auto")
+        self.assertIn("ya podés", r.message)
         self.assertEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 0)
 
     def test_sin_cooldown_la_carta_se_conserva(self):
@@ -624,7 +643,7 @@ class SellCooldownTests(DbBase):
         conn.execute("INSERT INTO cm_tickets(guild_id, channel_id, user_id, kind, created_at) VALUES (?,?,?,?,?)",
                      (GUILD_ID, 5555, 5, "sell", (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()))
         conn.close()
-        self.assertGreater(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 0)
+        self.assertAlmostEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 120 * 3600, delta=10)
 
 
 class CooldownExtraTests(DbBase):
@@ -640,20 +659,20 @@ class CooldownExtraTests(DbBase):
                      (GUILD_ID, 77, 5, "sell", "closed", (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()))
         conn.close()
         left = ddb.add_sell_cooldown(self.db, GUILD_ID, 5, 8)
-        self.assertAlmostEqual(left, (6 + 8) * 3600, delta=10)       # le quedaban 6 h + 8 h nuevas
+        self.assertAlmostEqual(left, (118 + 8) * 3600, delta=10)       # le quedaban 118 h + 8 h nuevas
         left2 = ddb.add_sell_cooldown(self.db, GUILD_ID, 5, 4)
-        self.assertAlmostEqual(left2, (6 + 8 + 4) * 3600, delta=10)  # se acumula
+        self.assertAlmostEqual(left2, (118 + 8 + 4) * 3600, delta=10)  # se acumula
 
-    def test_sacar_y_carta_de_cancelar(self):
+    def test_sacar_y_carta_de_24_horas(self):
         ddb.add_sell_cooldown(self.db, GUILD_ID, 5, 12)
         self.assertTrue(ddb.clear_sell_cooldown(self.db, GUILD_ID, 5))
         self.assertEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 0)
         self.assertFalse(ddb.clear_sell_cooldown(self.db, GUILD_ID, 5))
-        # la carta «Cancelar cooldown de cobro» también saca el extra
-        ddb.add_sell_cooldown(self.db, GUILD_ID, 5, 24)
+        # la carta «Cooldown de cobro −24 h» también resta del extra
+        ddb.add_sell_cooldown(self.db, GUILD_ID, 5, 30)
         cid = wdb.give_card(self.db, actor_id=1, user_id=5, prize_key="sell_cooldown", reason="t")
         self.assertEqual(wdb.redeem(self.db, card_id=cid, user_id=5, details="", request_key="r", guild_id=GUILD_ID).status, "auto")
-        self.assertEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 0)
+        self.assertAlmostEqual(ddb.sell_cooldown_remaining(self.db, GUILD_ID, 5), 6 * 3600, delta=10)
 
     def test_horas_invalidas(self):
         with self.assertRaises(ddb.DepositError):

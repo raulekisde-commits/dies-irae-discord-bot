@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS cm_panels (
     PRIMARY KEY (guild_id, kind)
 );
 
--- Carta de Wujupón «Cancelar cooldown de cobro»: anula el cooldown del último ticket de cobro abierto antes de reset_at
+-- Anula el cooldown del último ticket de cobro abierto antes de reset_at (Council, o carta «Cooldown de cobro −24 h»: lo que
+-- le siga faltando después de restar queda en cm_cooldown_extra)
 CREATE TABLE IF NOT EXISTS cm_cooldown_resets (
     guild_id INTEGER NOT NULL,
     user_id  INTEGER NOT NULL,
@@ -123,12 +124,14 @@ def get_by_channel(db_path: str, channel_id: int) -> Optional[Ticket]:
         conn.close()
 
 
-SELL_COOLDOWN_SECONDS = 8 * 3600       # quien abre un ticket de «Cobrar balance» no puede abrir otro hasta pasadas 8 horas
+SELL_COOLDOWN_DAYS = 5                 # quien abre un ticket de «Cobrar balance» no puede abrir otro hasta pasados 5 días
+SELL_COOLDOWN_SECONDS = SELL_COOLDOWN_DAYS * 24 * 3600
+SELL_COOLDOWN_CARD_HOURS = 24          # lo que resta la carta de Wujupón «Cooldown de cobro −24 h»
 
 
 def sell_cooldown_remaining(db_path: str, guild_id: int, user_id: int, now=None) -> int:
     """Segundos que faltan para que pueda volver a abrir un ticket de cobro (0 = puede). Cuenta desde que abrió el último,
-    aunque ya esté cerrado o cancelado (salvo que se haya cancelado con una carta de Wujupón)."""
+    aunque ya esté cerrado o cancelado (salvo que lo haya bajado una carta de Wujupón o el Council)."""
     conn = connect(db_path)
     try:
         return _sell_cooldown_conn(conn, guild_id, user_id, now)
@@ -167,7 +170,7 @@ def _ticket_cooldown(conn, guild_id: int, user_id: int, now) -> int:
     except Exception:            # tabla todavía no creada
         reset = None
     if reset is not None and str(reset["reset_at"]) >= str(r["created_at"]):
-        return 0                 # cooldown cancelado con una carta de Wujupón o por el Council
+        return 0                 # cancelado por el Council, o pasado a cm_cooldown_extra por una carta de Wujupón
     opened = _parse(r["created_at"])
     if opened is None:
         return 0
@@ -201,6 +204,21 @@ def tx_reset_sell_cooldown(conn, guild_id: int, user_id: int) -> bool:
                  (guild_id, user_id, utcnow_iso()))
     conn.execute("DELETE FROM cm_cooldown_extra WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
     return True
+
+
+def tx_reduce_sell_cooldown(conn, guild_id: int, user_id: int, hours: float, now=None) -> Optional[int]:
+    """Dentro de una transacción: resta `hours` a lo que falte del cooldown de «Cobrar balance».
+    Devuelve los segundos que le quedan (0 = ya puede cobrar) o None si no había cooldown activo."""
+    from datetime import datetime, timedelta, timezone
+    now = now or datetime.now(timezone.utc)
+    left = _sell_cooldown_conn(conn, guild_id, user_id, now)
+    if left <= 0 or not tx_reset_sell_cooldown(conn, guild_id, user_id):
+        return None
+    left = max(0, left - int(hours * 3600))
+    if left:
+        conn.execute("INSERT OR REPLACE INTO cm_cooldown_extra(guild_id, user_id, until_at) VALUES (?,?,?)",
+                     (guild_id, user_id, (now + timedelta(seconds=left)).isoformat()))
+    return left
 
 
 def add_sell_cooldown(db_path: str, guild_id: int, user_id: int, hours: float, now=None) -> int:

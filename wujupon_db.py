@@ -12,6 +12,7 @@ Probabilidades: pesos enteros sobre 100.000 (1 = 0,001 %). Son probabilidades in
 import random
 import secrets
 import sqlite3
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
@@ -48,8 +49,8 @@ CATALOG = [
     # ⚪ Comunes — 45 %
     ("casino_block", "Bloqueo de casino 2 h", "common", 5700, "Bot", None, 0, 0, "", 1,
      "Bloqueás a un jugador del casino por 2 horas. Si ya estaba bloqueado, se suma." + SHIELD_NOTE, 0),
-    ("sell_cooldown", "Cancelar cooldown de cobro", "common", 5700, "Bot", "sell_cooldown", 0, 0, "", 0,
-     "Te saca el cooldown de «Cobrar balance». Si no tenés cooldown, la carta no se gasta.", 0),
+    ("sell_cooldown", "Cooldown de cobro −24 h", "common", 5700, "Bot", "sell_cooldown", 0, 0, "", 0,
+     "Te resta 24 horas del cooldown de «Cobrar balance». Si no tenés cooldown, la carta no se gasta.", 0),
     ("gendarme_photo", "Foto de la cola de Gendarme", "common", 5700, "Bot", "photo", 0, 0, "", 0,
      "Te llega la foto en el canal +18, como spoiler, y se borra a los 60 s.", 0),
     ("wuju_100k", "Hasta 130.000 Wuju Coins", "common", 5000, "Bot", "wuju", 130_000, 130_000, "wuju", 0,
@@ -332,7 +333,7 @@ def parse_effect(handler: Optional[str]) -> Optional[Tuple[str, Optional[float]]
     return parts[1], (float(parts[2]) if len(parts) > 2 else None)
 
 
-CATALOG_VERSION = 20
+CATALOG_VERSION = 21
 # Cartas que cambió cada versión: al actualizar, solo esas vuelven a tomar lo del código (aunque el Council las haya editado).
 # Versión 2 = catálogo completo nuevo (se resetean todas).
 CATALOG_CHANGES = {
@@ -376,6 +377,7 @@ CATALOG_CHANGES = {
          "shield_12h", "shield_24h", "purge_shield", "craft_alter_7d", "custom_bomb", "coinflip_20m"),   # limpiezas parciales por tier
     19: ("embo_50", "embo_100", "embo_500", "embo_1000"),   # premios de embo a la mitad
     20: ("shop_discount_15", "shop_discount", "shop_discount_30"),   # topes 10M/10M/20M, el de 20 % pasa a 25 %, solo rol main
+    21: ("sell_cooldown",),   # resta 24 h en vez de cancelar todo el cooldown
 }
 
 SCHEMA = """
@@ -1612,9 +1614,14 @@ def _run_handler(conn, prize: Prize, card: Card, *, guild_id: int, req_key: str,
                                                "te pregunta si querés usarlo. La carta sigue en tu inventario.", prize=prize))
     if prize.handler == "sell_cooldown":
         import deposits_db
-        if not deposits_db.tx_reset_sell_cooldown(conn, guild_id, card.user_id):
+        hours = deposits_db.SELL_COOLDOWN_CARD_HOURS
+        left = deposits_db.tx_reduce_sell_cooldown(conn, guild_id, card.user_id, hours)
+        if left is None:
             raise _Abort(RedeemResult("no_effect", "No tenés el cooldown de «Cobrar balance» activo: guardá la carta para cuando lo tengas.",
                                       prize=prize))
+        if left:
+            until = int(time.time()) + left
+            return f"Se restaron **{hours} h** del cooldown. Podés volver a abrir un ticket de **Cobrar balance** <t:{until}:R> (<t:{until}:f>)."
         return "Listo: ya podés volver a abrir un ticket de **Cobrar balance**."
     raise ValueError(f"handler desconocido: {prize.handler}")
 
