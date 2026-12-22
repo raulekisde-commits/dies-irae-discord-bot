@@ -2022,6 +2022,11 @@ async def addroll_list(ctx: commands.Context, *, args: str = None):
     if role is None:
         role = discord.utils.get(ctx.guild.roles, name=role_name)
 
+    from rolesmgmt import masivo_role_problem
+    problem = masivo_role_problem(ctx.guild, ctx.author, role, "dar") if role is not None else None
+    if problem:
+        return await ctx.reply(problem, allowed_mentions=discord.AllowedMentions.none())
+
     if role is None:
         try:
             role = await ctx.guild.create_role(name=role_name, reason=f"Rol creado automáticamente por {ctx.author} (Staff)")
@@ -2075,6 +2080,10 @@ async def addroll_list_run(guild: discord.Guild, actor, personas: str, rol: Opti
     if rol is None and not name:
         return "❌ Elegí un rol existente o escribí el nombre del rol a crear."
     role = rol or discord.utils.get(guild.roles, name=name)
+    from rolesmgmt import masivo_role_problem
+    problem = masivo_role_problem(guild, actor, role, "dar") if role is not None else None
+    if problem:
+        return problem
     if role is None:
         try:
             role = await guild.create_role(name=name, reason=f"Rol creado automáticamente por {actor} (Staff)")
@@ -9717,7 +9726,11 @@ async def cta_housekeeping():
         await cta_run_scheduled()
     except Exception as exc:
         print(f"Error publicando CTA programadas: {exc!r}")
-    rows = db_fetchall("SELECT id, closes_at FROM cta_runs WHERE status='open'")
+    try:
+        rows = db_fetchall("SELECT id, closes_at FROM cta_runs WHERE status='open'")
+    except Exception as exc:                 # base ocupada: se reintenta en la próxima vuelta (si no, el loop se detiene para siempre)
+        print(f"Error leyendo las CTA abiertas: {exc!r}")
+        rows = []
     now = datetime.now(timezone.utc)
     for row in rows:
         try:

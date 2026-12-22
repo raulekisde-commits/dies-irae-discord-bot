@@ -186,7 +186,7 @@ def masivo_role_problem(guild, actor, role, action: str) -> Optional[str]:
         return f"❌ {role.mention} lo maneja una integración o un bot: Discord no deja asignarlo a mano."
     perms = getattr(role, "permissions", None)
     if action == "dar" and perms is not None and any(getattr(perms, p, False) for p in PERMISOS_PELIGROSOS):
-        return f"🔒 {role.mention} tiene permisos de moderación o administración: no se puede dar a todos."
+        return f"🔒 {role.mention} tiene permisos de moderación o administración: no se puede dar con el bot."
     top = getattr(getattr(guild, "me", None), "top_role", None)
     if top is not None and getattr(role, "position", 0) >= getattr(top, "position", 0):
         return f"❌ {role.mention} está por encima del rol del bot: subí el rol del bot para poder manejarlo."

@@ -305,19 +305,22 @@ class LootWebCog(commands.Cog):
             await interaction.response.send_message("❌ El total es 0: usá **Modificar** para poner cuánto cobrar.", ephemeral=True)
             return None
         uid = int(tag["discord_id"])
+        already = f"ℹ️ El loot de este aviso ya se le había cobrado a <@{uid}>: no se repitió."
+        if tag.get("charged"):
+            return already
         try:
             res = await asyncio.to_thread(
                 eco.apply_operation, self.db_path, kind="remove", actor_id=interaction.user.id, user_ids=[uid], amount=int(total),
-                request_key=f"lootweb:{tag_id}:{int(total)}", reason=f"Loot no depositado ({tag.get('title') or 'CTA'})")
+                request_key=f"lootweb:{tag_id}", reason=f"Loot no depositado ({tag.get('title') or 'CTA'})")
             bal = await asyncio.to_thread(eco.get_balance, self.db_path, uid)
         except Exception as exc:
             traceback.print_exc()
             await interaction.response.send_message(f"❌ No pude cobrar: {exc}", ephemeral=True)
             return None
-        if res.created:
-            await asyncio.to_thread(lw.set_charged, self.db_path, tag_id, int(total))
-        note = "" if res.created else " (ya se había cobrado este mismo total: no se repitió)"
-        return (f"✅ Cobrado **${eco.format_amount(total)}** a <@{uid}> por <@{interaction.user.id}>{note}.\n"
+        if not res.created:
+            return already
+        await asyncio.to_thread(lw.set_charged, self.db_path, tag_id, int(total))
+        return (f"✅ Cobrado **${eco.format_amount(total)}** a <@{uid}> por <@{interaction.user.id}>.\n"
                 f"Balance ahora: **${eco.format_amount(bal)}**")
 
 

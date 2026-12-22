@@ -242,12 +242,14 @@ class EconomyCog(commands.Cog):
         return "+" + text if signed and amount > 0 else text
 
     # ---------------- resolución de usuarios / roles ----------------
-    async def _ensure_members(self, guild: discord.Guild):
+    async def _ensure_members(self, guild: discord.Guild) -> bool:
+        """Baja la lista completa de miembros si falta. False si no se pudo (la lista en memoria puede estar incompleta)."""
         if not guild.chunked:
             try:
                 await guild.chunk(cache=True)
             except Exception:
-                pass
+                return False
+        return True
 
     async def _member_by_id(self, guild: discord.Guild, user_id: int) -> Optional[discord.Member]:
         member = guild.get_member(user_id)
@@ -655,12 +657,17 @@ class EconomyCog(commands.Cog):
             return
         await self._apply_and_report(ctx, kind="add", user_ids=[member.id], amount=amount, role_id=None, reason=reason)
 
-    async def _role_members(self, guild: discord.Guild, role: discord.Role) -> List[discord.Member]:
-        await self._ensure_members(guild)
+    async def _role_members(self, guild: discord.Guild, role: discord.Role) -> Optional[List[discord.Member]]:
+        """Miembros del rol sin bots, o None si no se pudo bajar la lista completa."""
+        if not await self._ensure_members(guild):
+            return None
         return sorted((m for m in role.members if not m.bot), key=lambda m: m.id)
 
     async def _role_operation(self, ctx: commands.Context, kind: str, role: discord.Role, amount: int, reason: Optional[str] = None):
         members = await self._role_members(ctx.guild, role)
+        if members is None:
+            return await ctx.reply("❌ Discord no me dio la lista completa de miembros. No se modificó ningún balance: probá de nuevo en un rato.",
+                                   mention_author=False, allowed_mentions=NO_MENTIONS)
         if not members:
             return await ctx.reply(f"❌ El rol {role.mention} no tiene miembros elegibles (los bots no cuentan). No se modificó ningún balance.",
                                    mention_author=False, allowed_mentions=NO_MENTIONS)
@@ -1204,16 +1211,18 @@ class EconomyCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_remove(self, member):
-        """Cuando alguien sale (o lo echan/banean) su balance vuelve a 0. Queda anotado en su historial."""
+        """Cuando alguien sale (o lo echan/banean) su balance vuelve a 0 (una deuda se conserva). Queda anotado en su historial."""
         try:
             if getattr(member, "bot", False):
                 return
             if self.guild_id and getattr(getattr(member, "guild", None), "id", self.guild_id) != self.guild_id:
                 return
             actor = self.bot.user.id if getattr(self.bot, "user", None) else 0
-            status, before, _ = await self._db(
-                eco.set_balance, user_id=member.id, target=0, actor_id=actor,
-                request_key=f"leave:{member.id}:{uuid.uuid4().hex}", reason="Salió del servidor", mov_type="balance_reset")
+            status, before = "debt", await self._db(eco.get_balance, member.id)
+            if before >= 0:
+                status, before, _ = await self._db(
+                    eco.set_balance, user_id=member.id, target=0, actor_id=actor,
+                    request_key=f"leave:{member.id}:{uuid.uuid4().hex}", reason="Salió del servidor", mov_type="balance_reset")
             try:                                  # además de la plata, se reinician sus estadísticas (tops y winrate)
                 await self._db(stats_db.reset_user, member.id)
             except Exception:

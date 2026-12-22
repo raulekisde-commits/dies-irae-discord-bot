@@ -3,6 +3,7 @@ y la gente de Smogged recibe el rol "Smogged" (creado por el bot si no existe). 
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -82,6 +83,22 @@ class GuildsHermanasTests(DiscordBase):
         run(self.bob.add_roles(role))
         run(self.reg.sync_guild_roles())
         self.assertIn(role, self.bob.roles)
+
+    def test_lista_que_baja_de_golpe_no_saca_el_rol(self):
+        full = [{"Id": f"i{n}", "Name": f"P{n}", "GuildName": "Smogged"} for n in range(10)]
+        rdb.admin_link(self.db, self.alice.id, "P9", 1, char_id="i9")
+        with mock.patch.dict(globals(), SMOGGED= full):
+            run(self.reg.refresh_roster())
+            run(self.reg.sync_guild_roles())
+        role = self.created[0]
+        self.assertIn(role, self.alice.roles)
+        with mock.patch.dict(globals(), SMOGGED= full[:3]):
+            run(self.reg.refresh_roster())
+            run(self.reg.sync_guild_roles())
+            self.assertIn(role, self.alice.roles)                      # bajó de golpe: esta ronda no se saca a nadie
+            run(self.reg.refresh_roster())
+            run(self.reg.sync_guild_roles())
+            self.assertNotIn(role, self.alice.roles)                   # se mantiene en la siguiente: era de verdad
 
     def test_pase_de_guild_en_curso_manda_sobre_la_lista(self):
         rdb.admin_link(self.db, self.bob.id, "Alfa", 1, char_id="id-a")             # en el juego sigue en Smogg

@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+import casino_db
 import economy_db as eco
 import raffles_db as rdb
 from permisos import is_council_or_admin as can_manage
@@ -146,8 +147,9 @@ class RafflesCog(commands.Cog):
                 return await _say(interaction, "❌ No encuentro esa rifa.")
             if r.status != "open" or time.time() >= r.ends_at:
                 return await _say(interaction, "⌛ Esa rifa ya terminó.")
-            if await self.run(eco.is_frozen, interaction.user.id):
-                return await _say(interaction, eco.FROZEN_TEXT)
+            blocked = await self.run(casino_db.block_reason, interaction.guild.id, interaction.user.id, check_open=False)   # lista negra o balance congelado
+            if blocked:
+                return await _say(interaction, blocked)
             balance = await self.run(eco.get_balance, interaction.user.id)              # chequeo previo (el definitivo es atómico, dentro de la compra)
             cost = r.price * qty
             if balance < cost:

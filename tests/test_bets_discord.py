@@ -281,6 +281,17 @@ class BetsDiscordTests(unittest.TestCase):
             self.assertIn("❌", ctx.text, bad)
         self.assertEqual(self.bal(self.alice), 6000)
 
+    def test_bloqueado_del_casino_no_puede_apostar(self):
+        import casino_db
+        self.fund(self.alice, 1000)
+        bet, _ = self.create()
+        casino_db.toggle_ban(self.db, GUILD_ID, self.alice.id, 1)
+        ctx = self.bet_cmd(bet, self.alice, "Empate 100")
+        self.assertIn("bloqueado", ctx.text)
+        ctx = self.all_in(self.alice, "Empate", self.thread_of(bet))
+        self.assertIn("bloqueado", ctx.text)
+        self.assertEqual(self.bal(self.alice), 1000)
+
     # ---------- !apostartodo / versiones "/" ----------
     def all_in(self, user, text, thread):
         return self.say("apostartodo", user, thread, {"opcion": text})
