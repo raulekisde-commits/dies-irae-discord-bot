@@ -1166,6 +1166,9 @@ class KillboardCog(commands.Cog):
         regs = await self.run(rdb.get_registrations, target.id)
         if not regs:
             return await _say(interaction, f"{target.mention} no tiene un personaje de Albion registrado.")
+        # Juntar los datos puede pasar los 3 s que da Discord (la asistencia a CTA recorre todas las CTA):
+        # se avisa "pensando…" ya, y la tarjeta (o el embed) llega por followup.
+        await interaction.response.defer(thinking=True)
         names = [kb.norm(r.char_name) for r in regs]
         names += [kb.norm(n) for n in await self.run(rdb.old_names, target.id) if kb.norm(n) not in names]   # renombrados
         s = await self.run(kb.player_stats, names)
@@ -1304,7 +1307,8 @@ class KillboardCog(commands.Cog):
         try:
             png = statscard.cached(data, avatar_url)
             if png is None:
-                await interaction.response.defer(thinking=True)      # dibujar puede esperar turno: no vence la interacción
+                if not interaction.response.is_done():
+                    await interaction.response.defer(thinking=True)      # dibujar puede esperar turno: no vence la interacción
                 png = await statscard.render_async(data, avatar_url, loader)
             # adjunto suelto (sin embed): Discord lo muestra bastante más grande que la imagen de un embed
             await send(content=target.mention, file=discord.File(io.BytesIO(png), filename="stats.png"))
