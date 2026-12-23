@@ -6,19 +6,21 @@ import asyncio
 import re
 import traceback
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Iterable, List, Optional, Sequence
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
 import economy_db as eco
+import mainrole_db as mdb
 import sorteos_db as sdb
 from permisos import is_council_or_admin as can_manage
 from memberguard import button_block_reason
 
 NO_MENTIONS = discord.AllowedMentions.none()
 REFRESH_SECONDS = 5
+MAX_ROLES = 15               # roles permitidos por sorteo (entran en un campo del panel)
 MAX_HOURS = 24 * 30          # un tiempo enorme rompía la cuenta de la fecha (OverflowError); tope de 30 días
 
 
@@ -39,6 +41,45 @@ def parse_duration_hhmm(text: str) -> Optional[tuple]:
     if h < 0 or m < 0 or m > 59 or h > MAX_HOURS:
         return None
     return h, m
+
+
+def mentions(role_ids: Iterable[int]) -> str:
+    return ", ".join(f"<@&{rid}>" for rid in role_ids)
+
+
+def main_names(role_ids: Iterable[int]) -> str:
+    return ", ".join(mdb.role_name(rid) for rid in role_ids)
+
+
+def parse_mains(text: str) -> tuple:
+    """'Healer, Tank' (o menciones @Healer) → ([ids de rol main], [lo que no se reconoció])."""
+    by_name = {name.casefold(): rid for rid, name in mdb.MAIN_ROLES.items()}
+    found, bad = [], []
+    for part in re.sub(r"(<@&\d+>)", r",\1,", text).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.fullmatch(r"<@&(\d+)>", part)
+        rid = int(m.group(1)) if m else by_name.get(part.lstrip("@").casefold())
+        if rid not in mdb.MAIN_ROLES:
+            bad.append(part)
+        elif rid not in found:
+            found.append(rid)
+    return found, bad
+
+
+async def main_autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice]:
+    """Completa el último rol de la lista y conserva los ya escritos, así se pueden poner varios separados por coma."""
+    head, _, last = current.rpartition(",")
+    chosen, _bad = parse_mains(head)
+    last = last.strip().casefold()
+    out = []
+    for rid, name in mdb.MAIN_ROLES.items():
+        if rid not in chosen and last in name.casefold():
+            text = main_names(chosen + [rid])
+            if len(text) <= 100:                               # tope de Discord para una sugerencia
+                out.append(app_commands.Choice(name=text, value=text))
+    return out[:25]
 
 
 async def _say(interaction: discord.Interaction, text: str):
@@ -73,6 +114,7 @@ class SorteosCog(commands.Cog):
 
     async def cog_load(self):
         await self.run(sdb.init_schema)
+        await self.run(mdb.init_schema)                        # el filtro por main lee esa tabla
         self.bot.add_view(GiveawayJoinView(self))
         if not self.ticker.is_running():
             self.ticker.start()
@@ -103,8 +145,11 @@ class SorteosCog(commands.Cog):
             emb.add_field(name="💰 Balance por ganador", value=f"`{eco.format_amount(g.bal)}`", inline=True)
         if g.closed:
             emb.add_field(name="🔒 Solo jugadores anotados", value="Participan únicamente los elegidos al crear el sorteo.", inline=True)
-        if g.role_id:
-            emb.add_field(name="🔒 Solo con el rol", value=f"<@&{g.role_id}>", inline=True)
+        if g.role_ids:
+            emb.add_field(name="🔒 Solo con el rol" if len(g.role_ids) == 1 else "🔒 Solo con alguno de estos roles",
+                          value=mentions(g.role_ids), inline=True)
+        if g.main_roles:
+            emb.add_field(name="⚔ Solo con rol main", value=main_names(g.main_roles), inline=True)
         if finished:
             emb.add_field(name="👥 Anotados", value=str(n), inline=True)
             if winners:
@@ -131,14 +176,18 @@ class SorteosCog(commands.Cog):
     @app_commands.describe(premio="Qué se sortea (texto libre)", tiempo="Duración en H:M (ej: 0:30, 2:00, 6:10)",
                            ganadores=f"Cantidad de ganadores (1 a {sdb.MAX_WINNERS}). Por defecto 1",
                            rol="(Opcional) Si lo ponés, solo pueden anotarse y ganar quienes tengan este rol",
-                           anotar_rol="Con «rol»: anota solo a todos los que tengan ese rol (no hace falta tocar el botón)",
+                           anotar_rol="Con «rol»: anota solo a todos los que tengan alguno de los roles (no hace falta tocar el botón)",
+                           otros_roles="(Opcional) Más roles que también pueden anotarse: mencionalos (@rol1 @rol2 ...). Alcanza con tener uno",
+                           main="(Opcional) Solo se anotan quienes tengan este rol main. Varios separados por coma: Healer, Tank",
                            bal="(Opcional) Balance que se le acredita a cada ganador al sortear (ej: 5.000.000 o 5m)",
                            tiradas="(Opcional) Total de tiradas de Wujupón a repartir entre los ganadores (ej: 5 tiradas y 5 ganadores = 1 c/u)",
                            jugadores="(Opcional) Mencioná a los jugadores (@a @b ...): quedan anotados y solo ellos participan")
+    @app_commands.autocomplete(main=main_autocomplete)
     @app_commands.guild_only()
     async def sorteo(self, interaction: discord.Interaction, premio: str, tiempo: str,
                      ganadores: app_commands.Range[int, 1, sdb.MAX_WINNERS] = 1, rol: Optional[discord.Role] = None, bal: Optional[str] = None,
-                     anotar_rol: bool = False, tiradas: Optional[app_commands.Range[int, 1, 1000]] = None, jugadores: Optional[str] = None):
+                     anotar_rol: bool = False, tiradas: Optional[app_commands.Range[int, 1, 1000]] = None, jugadores: Optional[str] = None,
+                     otros_roles: Optional[str] = None, main: Optional[str] = None):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await _say(interaction, "❌ Este comando solo funciona dentro del servidor.")
         if not self._can_create(interaction.user):
@@ -151,9 +200,25 @@ class SorteosCog(commands.Cog):
         h, m = dur
         if h == 0 and m == 0:
             return await _say(interaction, "❌ La duración tiene que ser mayor a `0:00`.")
-        if rol is not None and rol.id == interaction.guild.id:
+        roles = [rol] if rol is not None else []
+        if otros_roles is not None and otros_roles.strip():
+            extra = [interaction.guild.get_role(int(x)) for x in dict.fromkeys(re.findall(r"<@&(\d+)>", otros_roles))]
+            leftover = re.sub(r"<@&\d+>|[\s,]", "", otros_roles)
+            if leftover or not extra or None in extra:
+                return await _say(interaction, "❌ No reconocí todos los roles de **otros_roles**. Mencionalos así: `@rol1 @rol2`.")
+            roles += [r for r in extra if rol is None or r.id != rol.id]
+        if any(r.id == interaction.guild.id for r in roles):
             return await _say(interaction, "❌ Elegí un rol del servidor (no @everyone).")
-        if anotar_rol and rol is None:
+        if len(roles) > MAX_ROLES:
+            return await _say(interaction, f"❌ Podés poner hasta **{MAX_ROLES}** roles por sorteo.")
+        role_ids = [r.id for r in roles]
+        mains: List[int] = []
+        if main is not None and main.strip():
+            mains, bad = parse_mains(main)
+            if bad or not mains:
+                return await _say(interaction, f"❌ No reconocí estos roles main: **{discord.utils.escape_markdown(', '.join(bad) or main)[:300]}**.\n"
+                                               f"Opciones (separadas por coma): {main_names(mdb.MAIN_ROLES)}.")
+        if anotar_rol and not roles:
             return await _say(interaction, "❌ Para anotar a la gente del rol tenés que elegir también el **rol**.")
         players: List[int] = []
         if jugadores is not None and jugadores.strip():
@@ -184,9 +249,10 @@ class SorteosCog(commands.Cog):
             spins_each = int(tiradas) // int(ganadores)
         end_at = datetime.now(timezone.utc) + timedelta(hours=h, minutes=m)
         await interaction.response.defer(ephemeral=True)
-        role_id = rol.id if rol is not None else None
+        role_id = role_ids[0] if role_ids else None
         draft = sdb.Giveaway(0, premio.strip(), end_at, interaction.channel.id, interaction.user.id, interaction.guild.id, int(ganadores), "open",
-                             bal=bal_amount, role_id=role_id, spins=spins_each, closed=bool(players))
+                             bal=bal_amount, role_id=role_id, spins=spins_each, closed=bool(players),
+                             extra_roles=role_ids[1:], main_roles=mains)
         try:
             msg = await interaction.channel.send(embed=self.embed(draft), view=GiveawayJoinView(self))
         except Exception:
@@ -195,7 +261,7 @@ class SorteosCog(commands.Cog):
         try:
             await self.run(sdb.create, message_id=msg.id, prize=draft.prize, end_at=end_at, channel_id=interaction.channel.id,
                            creator_id=interaction.user.id, guild_id=interaction.guild.id, winners_count=int(ganadores), role_id=role_id, bal=bal_amount, auto_role=bool(anotar_rol),
-                           spins=spins_each, closed=bool(players))
+                           spins=spins_each, closed=bool(players), extra_roles=role_ids[1:], main_roles=mains)
         except Exception:
             traceback.print_exc()
             try:
@@ -204,26 +270,38 @@ class SorteosCog(commands.Cog):
                 pass
             return await _say(interaction, "❌ No pude guardar el sorteo en la base de datos, así que lo cancelé. Avisale a un administrador.")
         auto_n = 0
-        if anotar_rol and rol is not None:
-            auto_n = await self.auto_enroll(msg.id, interaction.guild, rol.id)
+        if anotar_rol:
+            auto_n = await self.auto_enroll(msg.id, interaction.guild, role_ids, mains)
             if auto_n:
                 self._dirty.add(msg.id)
         if players:
             await self.run(sdb.add_entrants_bulk, msg.id, players)
             self._dirty.add(msg.id)
         await _say(interaction, f"✅ Sorteo creado. Premio: `{draft.prize}` · Ganadores: {ganadores}"
-                             + (f" · Solo con el rol {rol.name}" if rol is not None else "")
+                             + (f" · Solo con el rol {' o '.join(r.name for r in roles)}" if roles else "")
+                             + (f" · Solo con main {main_names(mains)}" if mains else "")
                              + (f" · Balance por ganador: {eco.format_amount(bal_amount)}" if bal_amount else "")
                              + (f" · Tiradas de Wujupón por ganador: {spins_each}" if spins_each else "")
                              + (f" · Anotados con el rol: {auto_n}" if anotar_rol else "")
                              + (f" · Solo jugadores anotados: {len(players)}" if players else "") + f" · Termina: <t:{int(end_at.timestamp())}:R>")
 
-    async def auto_enroll(self, message_id: int, guild: discord.Guild, role_id: int) -> int:
-        """Anota a todos los que tienen el rol (sin bots). Devuelve cuántos se sumaron."""
-        role = guild.get_role(role_id)
-        if role is None:
-            return 0
-        ids = [m.id for m in role.members if not m.bot]
+    @staticmethod
+    def role_members(guild: discord.Guild, role_ids: Iterable[int]) -> set:
+        """IDs de quienes tienen al menos uno de los roles (sin bots)."""
+        found = (guild.get_role(rid) for rid in role_ids)
+        return {m.id for role in found if role is not None for m in role.members if not m.bot}
+
+    async def with_main(self, user_ids: Iterable[int], main_roles: Sequence[int]) -> List[int]:
+        """Los que tienen cargado uno de esos roles main (todos si no se pide main). Un error de la base se propaga:
+        no puede confundirse con «nadie tiene main» y dejar el sorteo sin participantes."""
+        if not main_roles:
+            return list(user_ids)
+        mains = await self.run(sdb.main_roles_of, user_ids)
+        return [uid for uid in user_ids if mains.get(uid) in main_roles]
+
+    async def auto_enroll(self, message_id: int, guild: discord.Guild, role_ids: Iterable[int], main_roles: Sequence[int] = ()) -> int:
+        """Anota a todos los que tienen alguno de los roles (sin bots) y, si se pide, uno de los main. Devuelve cuántos se sumaron."""
+        ids = await self.with_main(sorted(self.role_members(guild, role_ids)), main_roles)
         return await self.run(sdb.add_entrants_bulk, message_id, ids) if ids else 0
 
     # ---------- anotarse ----------
@@ -238,8 +316,19 @@ class SorteosCog(commands.Cog):
         if blocked:
             return await _say(interaction, blocked)
         g = await self.run(sdb.get, interaction.message.id)
-        if g is not None and g.role_id and not any(r.id == g.role_id for r in interaction.user.roles):
-            return await _say(interaction, f"🔒 Este sorteo es solo para quienes tienen el rol <@&{g.role_id}>.")
+        if g is not None and g.role_ids and not any(r.id in g.role_ids for r in interaction.user.roles):
+            return await _say(interaction, f"🔒 Este sorteo es solo para quienes tienen el rol {mentions(g.role_ids)}." if len(g.role_ids) == 1
+                              else f"🔒 Este sorteo es solo para quienes tienen alguno de estos roles: {mentions(g.role_ids)}.")
+        if g is not None and g.main_roles:
+            try:
+                mine = (await self.run(sdb.main_roles_of, [interaction.user.id])).get(interaction.user.id)
+            except Exception:
+                traceback.print_exc()
+                return await _say(interaction, "❌ No pude leer tu rol main. Probá de nuevo en unos segundos.")
+            if mine not in g.main_roles:
+                yours = f"Tu main es **{mdb.role_name(mine)}**." if mine else "No tenés rol main cargado."
+                return await _say(interaction, f"⚔ Este sorteo es solo para quienes tienen de main: **{main_names(g.main_roles)}**. {yours} "
+                                               "Si está mal, pedile a un reclutador o al staff que lo corrija.")
         if g is not None and g.closed:
             if interaction.user.id in g.entrants:
                 return await _say(interaction, "✅ Ya estabas anotado.")
@@ -300,8 +389,8 @@ class SorteosCog(commands.Cog):
                 self._busy.discard(mid)
         return done
 
-    async def valid_entrants(self, guild: discord.Guild, entrants, role_id: Optional[int] = None) -> List[int]:
-        """Siguen en el servidor, no son bots y (si el sorteo es de un rol) todavía tienen ese rol. Un error pasajero de Discord NO descarta a nadie (solo «no existe» lo descarta)."""
+    async def valid_entrants(self, guild: discord.Guild, entrants, role_ids: Sequence[int] = (), main_roles: Sequence[int] = ()) -> List[int]:
+        """Siguen en el servidor, no son bots y (si el sorteo los pide) todavía tienen alguno de los roles y de los main. Un error pasajero de Discord NO descarta a nadie (solo «no existe» lo descarta)."""
         valid = []
         for uid in entrants:
             member = guild.get_member(uid)
@@ -314,9 +403,9 @@ class SorteosCog(commands.Cog):
                     print(f"Sorteo: no pude verificar a {uid} ({exc!r}); lo dejo participar.")
                     valid.append(uid)
                     continue
-            if member is not None and not member.bot and (not role_id or any(r.id == role_id for r in member.roles)):
+            if member is not None and not member.bot and (not role_ids or any(r.id in role_ids for r in member.roles)):
                 valid.append(uid)
-        return valid
+        return await self.with_main(valid, main_roles)
 
     async def process_one(self, message_id: int, now: Optional[datetime] = None) -> bool:
         g = await self.run(sdb.get, message_id)
@@ -331,11 +420,9 @@ class SorteosCog(commands.Cog):
                 return False
             try:
                 entrants = set(g.entrants)
-                if g.auto_role and g.role_id:                 # también los que recibieron el rol mientras corría el sorteo
-                    role = guild.get_role(g.role_id)
-                    if role is not None:
-                        entrants |= {m.id for m in role.members if not m.bot}
-                valid = await self.valid_entrants(guild, sorted(entrants), g.role_id)
+                if g.auto_role:                               # también los que recibieron el rol mientras corría el sorteo
+                    entrants |= self.role_members(guild, g.role_ids)
+                valid = await self.valid_entrants(guild, sorted(entrants), g.role_ids, g.main_roles)
                 g = await self.run(sdb.record_result, message_id, valid)
             except Exception:
                 traceback.print_exc()
@@ -364,7 +451,8 @@ class SorteosCog(commands.Cog):
             note = None
             lines = [f"🏆 **¡Sorteo finalizado!** Premio: `{g.prize}`", ""]
             lines += [f"{i}. <@{uid}>" for i, uid in enumerate(g.winners, start=1)]
-            lines += ["", f"Participantes válidos: **{g.valid_count}**" + (f" (con el rol <@&{g.role_id}>)." if g.role_id else ".")]
+            lines += ["", f"Participantes válidos: **{g.valid_count}**" + (f" (con el rol {mentions(g.role_ids)})" if g.role_ids else "")
+                      + (f" (main {main_names(g.main_roles)})" if g.main_roles else "") + "."]
             if g.outcome == "partial":
                 lines.append(f"Se pidieron {g.winners_count} ganadores, pero solo había {len(g.winners)} participantes válidos.")
             text = "\n".join(lines)
