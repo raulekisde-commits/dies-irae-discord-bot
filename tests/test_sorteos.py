@@ -11,6 +11,7 @@ from test_give_deposits import DiscordBase, run, STAFF_ROLE, GUILD_ID  # noqa: E
 import discord  # noqa: E402
 import sorteos as sg  # noqa: E402
 import sorteos_db as sdb  # noqa: E402
+import mainrole_db as mdb  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 
@@ -23,9 +24,10 @@ class SorteoBase(DiscordBase):
         self.guild.members.append(self.staff)
         self.cog = run(sg.setup_sorteos(self.bot, self.db, GUILD_ID, STAFF_ROLE))
 
-    def create(self, user=None, prize="Premio", tiempo="1:00", winners=1, rol=None, bal=None, anotar_rol=False, jugadores=None):
+    def create(self, user=None, prize="Premio", tiempo="1:00", winners=1, rol=None, bal=None, anotar_rol=False, jugadores=None,
+               otros_roles=None, main=None):
         i = self.inter(user or self.staff)
-        run(self.cog.sorteo.callback(self.cog, i, prize, tiempo, winners, rol, bal, anotar_rol, None, jugadores))
+        run(self.cog.sorteo.callback(self.cog, i, prize, tiempo, winners, rol, bal, anotar_rol, None, jugadores, otros_roles, main))
         return i
 
     def msg(self):
@@ -88,7 +90,7 @@ class RolTests(SorteoBase):
         self.past(m.id)
         run(self.cog.process_due())
         self.assertIn("cancelado", [x.content for x in self.panelch.sent if x.content][-1])
-        self.assertEqual(run(self.cog.valid_entrants(self.guild, [self.bob.id], self.r_vip.id)), [])
+        self.assertEqual(run(self.cog.valid_entrants(self.guild, [self.bob.id], [self.r_vip.id])), [])
 
     def test_sortea_solo_entre_los_del_rol(self):
         self.bob.roles.append(self.r_vip)
@@ -137,6 +139,123 @@ class AnotarRolTests(SorteoBase):
     def test_sin_la_opcion_no_anota_a_nadie(self):
         self.create(rol=self.r_vip)
         self.assertEqual(sdb.count_entrants(self.db, self.msg().id), 0)
+
+
+class VariosRolesTests(SorteoBase):
+    def setUp(self):
+        super().setUp()
+        self.r_vip = discord.Role(777000000000000001, "VIP", self.guild)
+        self.r_pro = discord.Role(777000000000000002, "Pro", self.guild)
+        self.guild.roles += [self.r_vip, self.r_pro]
+        self.alice.roles.append(self.r_vip)
+        self.bob.roles.append(self.r_pro)
+
+    def test_alcanza_con_uno_de_los_roles(self):
+        i = self.create(rol=self.r_vip, otros_roles=f"<@&{self.r_pro.id}> <@&{self.r_vip.id}>")
+        self.assertIn("Solo con el rol VIP o Pro", i.text)
+        self.assertEqual(sdb.get(self.db, self.msg().id).role_ids, [self.r_vip.id, self.r_pro.id])
+        self.assertIn("quedaste anotado", self.join(self.alice).text)
+        self.assertIn("quedaste anotado", self.join(self.bob).text)
+        self.bob.roles.remove(self.r_pro)
+        self.assertIn("alguno de estos roles", self.join(self.bob).text)
+
+    def test_otros_roles_sin_rol(self):
+        self.create(otros_roles=f"<@&{self.r_pro.id}>")
+        self.assertIn("solo para quienes tienen el rol", self.join(self.alice).text)
+        self.assertIn("quedaste anotado", self.join(self.bob).text)
+
+    def test_roles_invalidos(self):
+        for text in ("VIP", "<@&999>", f"<@&{self.r_pro.id}> Pro"):
+            self.assertIn("No reconocí", self.create(otros_roles=text).text)
+        self.assertEqual(len([m for m in self.panelch.sent if m.embeds]), 0)
+
+    def test_anotar_rol_suma_a_los_de_todos_los_roles(self):
+        i = self.create(rol=self.r_vip, otros_roles=f"<@&{self.r_pro.id}>", anotar_rol=True, winners=2)
+        self.assertIn("Anotados con el rol: 2", i.text)
+        self.past(self.msg().id)
+        run(self.cog.process_due())
+        txt = [x.content for x in self.panelch.sent if x.content][-1]
+        for u in (self.alice, self.bob):
+            self.assertIn(f"<@{u.id}>", txt)
+
+
+class MainTests(SorteoBase):
+    def setUp(self):
+        super().setUp()
+        self.ids = {n: rid for rid, n in mdb.MAIN_ROLES.items()}
+        self.set_main(self.alice, "Healer")
+        self.set_main(self.bob, "Dps")
+
+    def set_main(self, user, name):
+        mdb.set_main(self.db, user.id, self.ids[name], "manual")
+
+    def test_solo_se_anotan_los_del_main(self):
+        self.assertIn("Solo con main Healer, Battle Mount", self.create(main="healer, Battle Mount").text)
+        self.assertTrue(any("main" in str(f[0]) for f in self.msg().embeds[0].fields))
+        self.assertIn("quedaste anotado", self.join(self.alice).text)
+        self.assertIn("Tu main es **Dps**", self.join(self.bob).text)
+        self.assertEqual(sdb.get(self.db, self.msg().id).entrants, {self.alice.id})
+
+    def test_sin_main_cargado(self):
+        from dbutil import connect
+        c = connect(self.db)
+        c.execute("DELETE FROM member_main_role WHERE user_id=?", (self.bob.id,))
+        c.commit()
+        c.close()
+        self.create(main="Dps")
+        self.assertIn("No tenés rol main cargado", self.join(self.bob).text)
+
+    def test_varios_mains_y_menciones(self):
+        self.create(main=f"<@&{self.ids['Healer']}> <@&{self.ids['Dps']}>")
+        for u in (self.alice, self.bob):
+            self.assertIn("quedaste anotado", self.join(u).text)
+
+    def test_main_desconocido(self):
+        self.assertIn("No reconocí estos roles main: **Mago**", self.create(main="Healer, Mago").text)
+        self.assertEqual(len([m for m in self.panelch.sent if m.embeds]), 0)
+
+    def test_rol_y_main_se_cumplen_los_dos(self):
+        vip = discord.Role(777000000000000001, "VIP", self.guild)
+        self.guild.roles.append(vip)
+        self.bob.roles.append(vip)
+        self.create(rol=vip, main="Healer")
+        self.assertIn("tienen el rol", self.join(self.alice).text)
+        self.assertIn("de main", self.join(self.bob).text)
+        self.alice.roles.append(vip)
+        self.assertIn("quedaste anotado", self.join(self.alice).text)
+        self.assertIn("Anotados con el rol: 1", self.create(rol=vip, main="Healer", anotar_rol=True).text)
+
+    def test_si_cambia_de_main_no_gana(self):
+        self.create(main="Healer")
+        self.join(self.alice)
+        self.set_main(self.alice, "Tank")
+        self.past(self.msg().id)
+        run(self.cog.process_due())
+        self.assertIn("cancelado", [x.content for x in self.panelch.sent if x.content][-1])
+
+    def test_error_de_la_base_no_cancela_el_sorteo(self):
+        self.create(main="Healer")
+        m = self.msg()
+        self.join(self.alice)
+        self.past(m.id)
+        orig = sdb.main_roles_of
+
+        def boom(*a):
+            raise RuntimeError("base ocupada")
+        sdb.main_roles_of = boom
+        try:
+            self.assertEqual(run(self.cog.process_due()), 0)
+        finally:
+            sdb.main_roles_of = orig
+        self.assertEqual(sdb.get(self.db, m.id).state, "open")
+        self.assertEqual(run(self.cog.process_due()), 1)
+        self.assertIn(f"<@{self.alice.id}>", [x.content for x in self.panelch.sent if x.content][-1])
+
+    def test_autocompletar_conserva_los_elegidos(self):
+        values = [c.value for c in run(sg.main_autocomplete(None, "Healer, "))]
+        self.assertIn("Healer, Tank", values)
+        self.assertNotIn("Healer, Healer", values)
+        self.assertEqual([c.value for c in run(sg.main_autocomplete(None, "healer, tan"))], ["Healer, Tank"])
 
 
 class JugadoresTests(SorteoBase):

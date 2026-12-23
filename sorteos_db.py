@@ -12,7 +12,7 @@ import random
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 from dbutil import connect, utcnow_iso, write_tx
 
@@ -69,6 +69,13 @@ class Giveaway:
     role_id: Optional[int] = None                 # si está, solo participan (y pueden ganar) quienes tengan ese rol
     spins: int = 0                                 # si es > 0, tiradas de Wujupón que recibe CADA ganador al sortear
     closed: bool = False                           # solo participan los jugadores anotados al crear (el botón no suma a nadie más)
+    extra_roles: List[int] = field(default_factory=list)   # más roles que también sirven (alcanza con tener role_id o uno de estos)
+    main_roles: List[int] = field(default_factory=list)    # si hay, solo participan quienes tengan cargado uno de estos roles main
+
+    @property
+    def role_ids(self) -> List[int]:
+        """Todos los roles que habilitan a participar (vacío = sin restricción por rol)."""
+        return ([self.role_id] if self.role_id else []) + list(self.extra_roles)
 
 
 def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
@@ -91,6 +98,8 @@ def init_schema(db_path: str) -> None:
         _ensure_column(conn, "giveaways", "auto_role", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "giveaways", "spins", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "giveaways", "closed", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "giveaways", "extra_roles_json", "TEXT")
+        _ensure_column(conn, "giveaways", "main_roles_json", "TEXT")
         with write_tx(conn):               # un reclamo sin resultado guardado no dejó nada hecho: se puede reclamar de nuevo
             conn.execute("UPDATE giveaways SET state = 'open' WHERE state = 'drawing'")
     finally:
@@ -111,20 +120,24 @@ def _build(conn, r) -> Giveaway:
                     int(r["bal"] or 0) if "bal" in r.keys() else 0,
                     int(r["role_id"]) if "role_id" in r.keys() and r["role_id"] else None,
                     int(r["spins"] or 0) if "spins" in r.keys() else 0,
-                    bool(r["closed"]) if "closed" in r.keys() else False)
+                    bool(r["closed"]) if "closed" in r.keys() else False,
+                    [int(x) for x in json.loads(r["extra_roles_json"] or "[]")] if "extra_roles_json" in r.keys() else [],
+                    [int(x) for x in json.loads(r["main_roles_json"] or "[]")] if "main_roles_json" in r.keys() else [])
 
 
 def create(db_path: str, *, message_id: int, prize: str, end_at: datetime, channel_id: int, creator_id: int, guild_id: int,
            winners_count: int = 1, role_id: Optional[int] = None, bal: int = 0, auto_role: bool = False,
-           spins: int = 0, closed: bool = False) -> Giveaway:
+           spins: int = 0, closed: bool = False, extra_roles: Sequence[int] = (), main_roles: Sequence[int] = ()) -> Giveaway:
     conn = connect(db_path)
     try:
         with write_tx(conn):
-            conn.execute("INSERT INTO giveaways(message_id, prize, end_at, channel_id, creator_id, guild_id, winners_count, state, role_id, bal, auto_role, spins, closed) "
-                         "VALUES (?,?,?,?,?,?,?, 'open', ?, ?, ?, ?, ?)",
+            conn.execute("INSERT INTO giveaways(message_id, prize, end_at, channel_id, creator_id, guild_id, winners_count, state, role_id, bal, auto_role, spins, closed, "
+                         "extra_roles_json, main_roles_json) "
+                         "VALUES (?,?,?,?,?,?,?, 'open', ?, ?, ?, ?, ?, ?, ?)",
                          (message_id, prize, end_at.astimezone(timezone.utc).isoformat(), channel_id, creator_id, guild_id,
                           max(1, min(MAX_WINNERS, int(winners_count))), int(role_id) if role_id else None, max(0, int(bal or 0)), 1 if (auto_role and role_id) else 0,
-                          max(0, int(spins or 0)), 1 if closed else 0))
+                          max(0, int(spins or 0)), 1 if closed else 0,
+                          json.dumps([int(x) for x in extra_roles]), json.dumps([int(x) for x in main_roles])))
             return _build(conn, conn.execute("SELECT * FROM giveaways WHERE message_id = ?", (message_id,)).fetchone())
     finally:
         conn.close()
@@ -135,6 +148,20 @@ def get(db_path: str, message_id: int) -> Optional[Giveaway]:
     try:
         r = conn.execute("SELECT * FROM giveaways WHERE message_id = ?", (message_id,)).fetchone()
         return _build(conn, r) if r else None
+    finally:
+        conn.close()
+
+
+def main_roles_of(db_path: str, user_ids: Iterable[int]) -> Dict[int, int]:
+    """{user_id: rol main} de los que lo tienen cargado. A diferencia de mainrole_db.get_mains, un error de la base se propaga."""
+    conn = connect(db_path)
+    try:
+        out = {}
+        for uid in user_ids:
+            r = conn.execute("SELECT role_id FROM member_main_role WHERE user_id = ?", (int(uid),)).fetchone()
+            if r is not None:
+                out[int(uid)] = int(r["role_id"])
+        return out
     finally:
         conn.close()
 

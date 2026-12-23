@@ -10056,7 +10056,7 @@ HELP_SECTIONS = [
         ("/timeradd material mapa tiempo [tier]", "Miembros registrados", "Agrega un timer (hora UTC en que sale; si ya hay uno igual con el mismo material, mapa, tier y hora, no lo duplica) al panel que corresponde: Nodos, Vortex y Cores o Dragones. Los paneles se ordenan solos por hora y etiquetan a quien puso el timer. Cada línea muestra en cuánto sale (timestamp de Discord) y la hora UTC fija."),
     ]),
     ("🎁 Sorteos y roles", [
-        ("/sorteo premio tiempo [ganadores]", "Staff / Council", "Crea un sorteo con botón para anotarse; elige ganadores reales y sin repetir."),
+        ("/sorteo premio tiempo [ganadores] [rol] [otros_roles] [main]", "Staff / Council", "Crea un sorteo con botón para anotarse; elige ganadores reales y sin repetir. Con `rol` y `otros_roles` (@rol1 @rol2) solo se anota quien tenga alguno de esos roles; con `main` (ej: Healer, Tank), solo quien tenga uno de esos roles main cargado. Si ponés los dos, hay que cumplir los dos."),
         ("/list_role rol", "Staff / Council / Admin", "Lista los miembros que tienen un rol."),
         ("!addroll-list NombreRol @u1 @u2 …", "Council / Admin", "Crea un rol y se lo da a las personas mencionadas."),
     ]),
