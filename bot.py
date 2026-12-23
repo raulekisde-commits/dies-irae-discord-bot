@@ -239,6 +239,13 @@ except Exception:
     async def setup_lootweb(*_a, _imp_err=_imp_err):
         raise RuntimeError('No se pudo importar lootweb.py (¿falta subirlo al repo?):\n' + _imp_err)
 try:
+    from emboweb import setup_emboweb
+except Exception:
+    import traceback as _tb
+    _imp_err = _tb.format_exc()
+    async def setup_emboweb(*_a, _imp_err=_imp_err):
+        raise RuntimeError('No se pudo importar emboweb.py (¿falta subirlo al repo?):\n' + _imp_err)
+try:
     from ctapresence import setup_ctapresence
 except Exception:
     import traceback as _tb
@@ -740,6 +747,7 @@ class MyBot(commands.Bot):
                 _kb_cog.weapon_name = lambda w: _armas.weapon_names(DB_PATH, GUILD_ID).get(w)
             await _safe_setup("chestaudit", setup_chestaudit, self, DB_PATH, GUILD_ID)
             await _safe_setup("lootweb", setup_lootweb, self, DB_PATH, GUILD_ID)   # avisos del Analizador de loot de la web
+            await _safe_setup("emboweb", setup_emboweb, self, DB_PATH, GUILD_ID)   # embotelladas: recolector/web, días y cobros
             await _safe_setup("ctapresence", setup_ctapresence, self, DB_PATH, GUILD_ID)   # warnings de conectados de la web
             await _safe_setup("partycheck", setup_partycheck, self, DB_PATH, GUILD_ID)
             await _safe_setup("sorteos", setup_sorteos, self, DB_PATH, GUILD_ID, STAFF_ROLE_ID)

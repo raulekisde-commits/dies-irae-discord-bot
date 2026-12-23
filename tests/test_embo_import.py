@@ -116,42 +116,88 @@ class EmboImportTests(DiscordBase):
         self.assertIn(f"Ya estaban cargados (salteados): **{dm(2)}, {dm(1)}**", text)
         self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 6)
 
-    def test_encargo_diario_y_se_cierra_al_cargar(self):
-        import encargos, encargos_db as edb
-        from datetime import datetime, timedelta, timezone
+    def _tasks_channel(self):
+        import encargos
         import botsettings as bs
         tasks_ch = discord.TextChannel(bs.get("tasks"), self.guild, "tareas")             # canal donde se publica el encargo
         self.guild._channels[tasks_ch.id] = tasks_ch
         self.bot.channels[tasks_ch.id] = tasks_ch
         run(encargos.setup_encargos(self.bot, self.db, GUILD_ID))
+        self.ecog.EMBO_ASK_HOUR_UTC = 0                                                  # en la prueba se pide a cualquier hora
+        return tasks_ch
+
+    @staticmethod
+    def _days(n=7):
+        from datetime import datetime, timedelta, timezone
+        today = datetime.now(timezone.utc).date()
+        return today, [(today - timedelta(days=i)).isoformat() for i in range(n, 0, -1)]
+
+    def _cover(self, pairs):
+        from datetime import date, timedelta
+        embo_db.add_windows(self.db, [(t, f"{d} 00:00:00", f"{(date.fromisoformat(d) + timedelta(days=1)).isoformat()} 00:00:00", "recolector")
+                                      for t, d in pairs])
+
+    def test_encargo_pide_solo_la_guild_y_los_dias_que_faltan_y_se_cierra_solo(self):
+        import encargos_db as edb
+        tasks_ch = self._tasks_channel()
+        today, days = self._days()
+        self._cover([(t, d) for d in days for t in embo_db.GUILD_TAGS if not (t == "smogged" and d == days[-1])])
         run(self.ecog.ensure_embo_daily_task())
         run(self.ecog.ensure_embo_daily_task())                                  # no se repite
-        day = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
-        t = edb.find_by_source(self.db, f"embo:dia:{day}")
+        t = edb.find_by_source(self.db, f"embo:faltan:{today.isoformat()}")
         self.assertIsNotNone(t)
-        self.assertIn("embotelladas", t.text); self.assertIn("/eco embo cargar-dia", t.text)
+        self.assertIn(f"**Smogged**: {days[-1][8:10]}/{days[-1][5:7]}", t.text)
+        self.assertNotIn("**Smogg**:", t.text)
+        self.assertIn("/eco embo cargar-dia", t.text)
         self.assertTrue(tasks_ch.sent)                                                   # se publicó con mención al Staff
         conn = __import__("dbutil").connect(self.db)
-        self.assertEqual(conn.execute("SELECT COUNT(*) c FROM tasks WHERE source LIKE 'embo:dia:%'").fetchone()["c"], 1)
+        self.assertEqual(conn.execute("SELECT COUNT(*) c FROM tasks WHERE source LIKE 'embo:%'").fetchone()["c"], 1)
         conn.close()
-        self.assertEqual(self.ecog._oldest_open_embo_day(), day)                         # sin fecha: toma el día del encargo
-        line = f'"{day} 10:00:00"\t"SraGendarme"\t"Deposit"\t"5"\n'
-        self.call("embo_load_day", self.stf, archivo('"Date"\t"Player"\t"Reason"\t"Amount"\n' + line), archivo(VACIO), None)
-        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 5)
-        self.assertEqual(edb.find_by_source(self.db, f"embo:dia:{day}").status, "done")
+        self._cover([("smogged", days[-1])])                                     # el recolector trajo lo que faltaba
+        run(self.ecog.ensure_embo_daily_task())
+        self.assertEqual(edb.find_by_source(self.db, f"embo:faltan:{today.isoformat()}").status, "done")
 
+    def test_sin_dias_faltantes_no_crea_encargo(self):
+        tasks_ch = self._tasks_channel()
+        today, days = self._days()
+        self._cover([(t, d) for d in days for t in embo_db.GUILD_TAGS])
+        run(self.ecog.ensure_embo_daily_task())
+        conn = __import__("dbutil").connect(self.db)
+        self.assertEqual(conn.execute("SELECT COUNT(*) c FROM tasks WHERE source LIKE 'embo:%'").fetchone()["c"], 0)
+        conn.close()
+        self.assertFalse(tasks_ch.sent)
+
+    def test_cargar_dia_con_fecha_completa_el_dia_y_cierra_el_encargo(self):
+        import encargos_db as edb
+        self._tasks_channel()
+        today, days = self._days()
+        self._cover([(t, d) for d in days[:-1] for t in embo_db.GUILD_TAGS])
+        run(self.ecog.ensure_embo_daily_task())
+        t = edb.find_by_source(self.db, f"embo:faltan:{today.isoformat()}")
+        self.assertIn("**Smogg**:", t.text); self.assertIn("**Smogged**:", t.text)
+        line = f'"{days[-1]} 10:00:00"\t"SraGendarme"\t"Deposit"\t"5"\n'
+        self.call("embo_load_day", self.stf, archivo(VACIO + line), archivo(VACIO), days[-1])
+        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 5)
+        self.assertEqual(edb.find_by_source(self.db, f"embo:faltan:{today.isoformat()}").status, "done")
+
+    def test_log_de_smogged_no_se_saltea_si_smogg_ya_tenia_el_dia(self):
+        from datetime import datetime, timedelta, timezone
+        d = (datetime.now(timezone.utc) - timedelta(days=2)).date().isoformat()
+        smogg = VACIO + f'"{d} 10:00:00"\t"SraGendarme"\t"Deposit"\t"4"\n'
+        smogged = VACIO + f'"{d} 12:00:00"\t"ElNikitooo"\t"Deposit"\t"6"\n'
+        self.call("embo_load_day", self.stf, archivo(smogg), archivo(VACIO), None)        # primero solo Smogg
+        text = self.call("embo_load_day", self.stf, archivo(smogg), archivo(smogged), None)
+        self.assertEqual(embo_db.get_balance(self.db, self.bob.id), 6)                    # antes quedaba en 0 (día salteado)
+        self.assertEqual(embo_db.get_balance(self.db, self.alice.id), 4)                  # Smogg no se carga dos veces
+        self.assertIn("cargados ahora: **1**", text)
 
     def test_ultima_fecha_y_estado_del_encargo(self):
-        import encargos
-        import botsettings as bs
-        tasks_ch = discord.TextChannel(bs.get("tasks"), self.guild, "tareas")
-        self.guild._channels[tasks_ch.id] = tasks_ch
-        self.bot.channels[tasks_ch.id] = tasks_ch
-        run(encargos.setup_encargos(self.bot, self.db, GUILD_ID))
+        self._tasks_channel()
         self.assertIn("Solo el Staff", self.call("embo_last_date", self.alice))
         self.ecog.embo_daily_task.cancel()                                          # loop detenido: el comando lo rearranca
         text = self.call("embo_last_date", self.stf)
-        self.assertIn("todavía no se cargó", text); self.assertIn("no existe", text); self.assertIn("detenido", text)
+        self.assertIn("todavía no se cargó", text); self.assertIn("Encargo de hoy: no hay", text); self.assertIn("detenido", text)
+        self.assertIn("faltan **Smogg**:", text)
         self.assertTrue(self.ecog.embo_daily_task.is_running())
         self.call("embo_import_history", self.admin, archivo(HISTORICO))
         run(self.ecog.ensure_embo_daily_task())
@@ -287,3 +333,43 @@ class EmboDosGuildsTests(unittest.TestCase):
         res = embo_db.import_movements(self.db, self.load(VACIO + self.ROW + "\n", "Smogged"), {"sragendarme": 5}, actor_id=1, kind="add")
         self.assertEqual((res.applied, res.duplicates), (0, 1))
         self.assertEqual(embo_db.get_balance(self.db, 5), 10)
+
+
+class EmboCoberturaTests(unittest.TestCase):
+    """Tramos del log vistos completos (recolector, web, Discord) y días cubiertos por guild."""
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "embo.sqlite3")
+        embo_db.init_schema(self.db)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_tramos_pegados_cubren_el_dia_y_uno_partido_no(self):
+        embo_db.add_windows(self.db, [("", "2026-12-19 22:00:00", "2026-12-20 09:00:00", "recolector"),
+                                      ("", "2026-12-20 09:00:00", "2026-12-21 01:00:00", "recolector"),   # se toca con el anterior
+                                      ("smogged", "2026-12-20 00:30:00", "2026-12-21 03:00:00", "recolector")])  # empieza tarde
+        days = ["2026-12-19", "2026-12-20", "2026-12-21"]
+        self.assertEqual(embo_db.covered_days(self.db, days), {("", "2026-12-20")})
+        self.assertEqual(embo_db.add_windows(self.db, [("", "2026-12-19 22:00:00", "2026-12-20 09:00:00", "web")]), 0)  # repetido
+        self.assertEqual(embo_db.add_windows(self.db, [("otra", "2026-12-19 00:00:00", "2026-12-20 00:00:00", "web"),
+                                                       ("", "2026-12-20 00:00:00", "2026-12-19 00:00:00", "web")]), 0)  # inválidos
+
+    def test_dias_cargados_por_guild_y_sin_lo_del_recolector(self):
+        sm = embo_db.Movement("2026-12-20 10:00:00", "Ana", "Deposit", 5, guild="Smogg", nth=1)
+        sd = embo_db.Movement("2026-12-20 11:00:00", "Bob", "Deposit", 3, guild="Smogged", nth=1)
+        embo_db.import_movements(self.db, [sm], {"ana": 1, "bob": 2}, actor_id=9, kind="import_dia")
+        embo_db.import_movements(self.db, [sd], {"ana": 1, "bob": 2}, actor_id=9, kind="import_web")
+        self.assertEqual(embo_db.loaded_guild_days(self.db, ["2026-12-20"]), {("", "2026-12-20"), ("smogged", "2026-12-20")})
+        self.assertEqual(embo_db.loaded_guild_days(self.db, ["2026-12-20"], ("import_web",)), {("", "2026-12-20")})
+        self.assertEqual(embo_db.loaded_counts(self.db, "2026-12-01"), {("", "2026-12-20"): 1, ("smogged", "2026-12-20"): 1})
+
+    def test_repeticion_de_la_web_y_del_log_del_juego_dan_la_misma_clave(self):
+        juego = embo_db.parse_movements(b'"Date"\t"Player"\t"Reason"\t"Amount"\n'
+                                        b'"2026-12-20 10:00:00"\t"Ana"\t"Deposit"\t"5"\n"2026-12-20 10:00:00"\t"Ana"\t"Deposit"\t"5"\n')
+        embo_db.import_movements(self.db, juego, {"ana": 1}, actor_id=9, kind="import_dia")
+        web = [embo_db.Movement("2026-12-20 10:00:00", "Ana", "Deposit", 5, guild="Smogg", nth=n) for n in (2, 3)]
+        res = embo_db.import_movements(self.db, web, {"ana": 1}, actor_id=9, kind="import_web")
+        self.assertEqual((res.applied, res.duplicates), (1, 1))                       # la 2.ª ya estaba; la 3.ª es nueva
+        self.assertEqual(embo_db.get_balance(self.db, 1), 15)

@@ -7,6 +7,7 @@ import asyncio
 import os
 import functools
 import io
+import json
 import re
 import traceback
 import uuid
@@ -1480,13 +1481,22 @@ class EconomyCog(commands.Cog):
                                                       "parece el mismo log subido dos veces. No se cargó nada.")
         skip_days = None
         if before_day:                                                # sin fecha: se saltean los días que ya estaban cargados
+            # por guild: que Smogg tenga cargado un día no saltea el log de Smogged de ese día. Lo que trajo el recolector
+            # (import_web) no cuenta: puede ser parte del día, y las claves son las mismas, así que no se duplica.
             file_days = {m.day for m in movements if m.day < before_day}
-            skip_days = await self._db(embo_db.loaded_days, file_days) | await asyncio.to_thread(self._done_embo_days, file_days)
+            legacy = await asyncio.to_thread(self._done_embo_days, file_days)
+            skip_days = (await self._db(embo_db.loaded_guild_days, file_days, ("import_web",))
+                         | {(t, d) for d in legacy for t in embo_db.GUILD_TAGS})
         try:
             res = await self._db(embo_db.import_movements, movements, await self._embo_name_map(), actor_id=interaction.user.id,
                                  kind=kind, only_day=only_day, before_day=before_day, skip_days=skip_days)
         except embo_db.EmboError as exc:
             return await self._ephemeral(interaction, f"❌ {exc} No se cargó nada.")
+        if kind == "import_dia":                                       # esos días ya no se piden en el encargo
+            try:
+                await self._db(embo_db.add_windows, self._embo_loaded_windows(files, by_src, only_day, before_day))
+            except Exception:
+                traceback.print_exc()
         day_txt = f" del **{only_day[8:10]}/{only_day[5:7]}/{only_day[:4]}** (UTC)" if only_day else ""
         lines = [f"{self.embo_icon} **{title}**{day_txt}",
                  f"• Movimientos{' de ese día' if only_day else ''}: **{res.rows}** · cargados ahora: **{res.applied}** · "
@@ -1528,6 +1538,34 @@ class EconomyCog(commands.Cog):
                 await enc.complete_by_source(f"{self.EMBO_TASK_PREFIX}{d}", interaction.user.id)
             except Exception:
                 traceback.print_exc()
+        if kind == "import_dia":
+            await self.close_covered_embo_tasks(interaction.user.id)
+
+    @staticmethod
+    def _embo_loaded_windows(files: dict, by_src: dict, only_day: Optional[str], before_day: Optional[str]) -> list:
+        """Días que quedan completos después de /eco embo cargar-dia, como tramos (guild_tag, desde, hasta, origen).
+        Con fecha: ese día de las dos guilds. Sin fecha: por guild, los días anteriores a hoy con filas de esa guild; si el
+        log de una guild vino vacío, los días del otro log (igual que antes, cuando el encargo del día se cerraba)."""
+        nd = lambda d: (datetime.fromisoformat(d) + timedelta(days=1)).date().isoformat()
+        win = lambda t, d: (t, f"{d} 00:00:00", f"{nd(d)} 00:00:00", "discord")
+        if only_day:
+            return [win(t, only_day) for t in embo_db.GUILD_TAGS]
+        if not before_day:
+            return []
+        rows = [m for ms in by_src.values() for m in ms if m.day < before_day]
+        all_days = {m.day for m in rows}
+        out = []
+        for label in files:
+            tag = "smogged" if label == "Smogged" else ""
+            mine = [m for m in by_src.get(label, []) if m.day < before_day]
+            by_tag: dict = {}
+            for m in mine:
+                by_tag.setdefault(m.guild_tag, set()).add(m.day)
+            if not mine:
+                by_tag = {tag: all_days}
+            for t, ds in by_tag.items():
+                out += [win(t, d) for d in ds if t in embo_db.GUILD_TAGS]
+        return out
 
     @embo_g.command(name="importar-historico", description="(Admin) Carga al balance de embo todos los movimientos de un archivo")
     @app_commands.describe(archivo="CSV con Fecha y hora / Jugador / Motivo / Cantidad (o Date / Player / Reason / Amount)")
@@ -1619,11 +1657,14 @@ class EconomyCog(commands.Cog):
         else:
             nxt = getattr(self.embo_daily_task, "next_iteration", None)
             lines.append(f"\n🕛 Encargo diario activo (se revisa cada 5 min" + (f", próxima <t:{int(nxt.timestamp())}:R>)" if nxt else ")"))
-        day = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
-        t = await asyncio.to_thread(edb.find_by_source, self.db_path, f"{self.EMBO_TASK_PREFIX}{day}")
+        today = datetime.now(timezone.utc).date()
+        missing = await asyncio.to_thread(self._embo_missing, today)
+        lines.append("• Últimos 7 días: " + (f"faltan {self.embo_missing_text(missing)}" if missing else "✅ no falta ninguno de las dos guilds"))
+        t = await asyncio.to_thread(edb.find_by_source, self.db_path, f"{self.EMBO_MISSING_PREFIX}{today.isoformat()}")
         state = {"scheduled": "⏳ creado, sin publicar todavía", "publishing": "⏳ publicándose", "open": "🟠 pendiente",
                  "taken": "🔵 tomado", "done": "🟢 terminado", "cancelled": "✖️ cancelado"}
-        lines.append(f"• Encargo del {day[8:10]}/{day[5:7]} (UTC): " + (f"#{t.id} · {state.get(t.status, t.status)}" if t else "❌ **no existe**"))
+        lines.append("• Encargo de hoy: " + (f"#{t.id} · {state.get(t.status, t.status)}" if t else
+                                              f"no hay (se crea desde las {self.EMBO_ASK_HOUR_UTC}:00 UTC solo si falta algo)"))
         await self._ephemeral(interaction, "\n".join(lines))
 
     @staticmethod
@@ -1638,21 +1679,106 @@ class EconomyCog(commands.Cog):
     async def embo_daily_task(self):
         await self.ensure_embo_daily_task()
 
+    # El encargo diario pide solo lo que falta: por guild, los días (UTC) de la última semana que nadie dejó completos
+    # (ni el recolector, ni la web, ni /eco embo cargar-dia). Si no falta nada, no se crea.
+    EMBO_MISSING_PREFIX = "embo:faltan:"
+    EMBO_ASK_HOUR_UTC = 12          # a esa hora ya pudo pasar alguien con el recolector por el log del día anterior
+    EMBO_LOOKBACK_DAYS = 7          # el log de la guild muestra 7 días
+
+    def _embo_task_pairs(self, statuses) -> dict:
+        """{source: [(guild_tag, día)]} de los encargos de embo en esos estados (nuevos por guild y los viejos por día)."""
+        import dbutil
+        conn = dbutil.connect(self.db_path)
+        try:
+            q = ",".join("?" * len(statuses))
+            rows = conn.execute(f"SELECT source FROM tasks WHERE status IN ({q}) AND (source LIKE ? OR source LIKE ?)",
+                                [*statuses, self.EMBO_MISSING_PREFIX + "%", self.EMBO_TASK_PREFIX + "%"]).fetchall()
+        except Exception:
+            return {}
+        finally:
+            conn.close()
+        out = {}
+        for r in rows:
+            src = r["source"]
+            if src.startswith(self.EMBO_TASK_PREFIX):
+                d = src[len(self.EMBO_TASK_PREFIX):]
+                out[src] = [(t, d) for t in embo_db.GUILD_TAGS]
+            else:
+                try:
+                    out[src] = [tuple(x) for x in json.loads(eco.get_setting(self.db_path, f"embo_task:{src}") or "[]")]
+                except Exception:
+                    out[src] = []
+        return out
+
+    def embo_status(self, days) -> dict:
+        """{(guild_tag, día): 'ok' | 'falta'} para los días dados. 'ok' = algún tramo lo cubre entero, o un encargo
+        de ese día/guild se terminó (a mano o solo)."""
+        days = sorted(set(days))
+        ok = embo_db.covered_days(self.db_path, days)
+        for pairs in self._embo_task_pairs(("done",)).values():
+            ok |= {p for p in pairs if p[1] in days}
+        return {(t, d): ("ok" if (t, d) in ok else "falta") for d in days for t in embo_db.GUILD_TAGS}
+
+    def _embo_missing(self, today) -> list:
+        days = [(today - timedelta(days=i)).isoformat() for i in range(self.EMBO_LOOKBACK_DAYS, 0, -1)]
+        st = self.embo_status(days)
+        return sorted((p for p, v in st.items() if v == "falta"), key=lambda p: (p[0], p[1]))
+
+    @staticmethod
+    def embo_missing_text(pairs) -> str:
+        parts = []
+        for t in embo_db.GUILD_TAGS:
+            ds = sorted(d for g, d in pairs if g == t)
+            if ds:
+                parts.append(f"**{embo_db.GUILD_NAMES[t]}**: " + ", ".join(f"{d[8:10]}/{d[5:7]}" for d in ds))
+        return " · ".join(parts)
+
+    async def close_covered_embo_tasks(self, user_id: Optional[int] = None) -> int:
+        """Cierra los encargos de embo abiertos cuyos días ya están completos (los trajo el recolector o se cargaron)."""
+        enc = self.bot.get_cog("EncargosCog")
+        if enc is None:
+            return 0
+        open_tasks = await asyncio.to_thread(self._embo_task_pairs, ("scheduled", "publishing", "open", "taken"))
+        if not open_tasks:
+            return 0
+        days = {d for pairs in open_tasks.values() for _, d in pairs}
+        ok = await asyncio.to_thread(embo_db.covered_days, self.db_path, days)
+        closed = 0
+        actor = user_id or getattr(self.bot.user, "id", 0)
+        for src, pairs in open_tasks.items():
+            if pairs and all(p in ok for p in pairs):
+                try:
+                    closed += bool(await enc.complete_by_source(src, actor))
+                except Exception:
+                    traceback.print_exc()
+        return closed
+
     async def ensure_embo_daily_task(self):
-        """A partir de las 00:00 UTC crea (una sola vez por día) el encargo para que el Staff cargue las embotelladas del día anterior."""
+        """Desde las EMBO_ASK_HOUR_UTC (UTC) crea, una vez por día, el encargo con las guilds y los días que faltan cargar.
+        Si no falta nada, o lo que falta ya está en un encargo abierto, no crea nada. Cierra solos los que ya se completaron."""
         try:
             enc = self.bot.get_cog("EncargosCog")
             if enc is None or getattr(self.bot, "user", None) is None:
                 return
+            await self.close_covered_embo_tasks()
+            now = datetime.now(timezone.utc)
+            if now.hour < self.EMBO_ASK_HOUR_UTC:
+                return
             import encargos_db as edb
-            day = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
-            source = f"{self.EMBO_TASK_PREFIX}{day}"
+            source = f"{self.EMBO_MISSING_PREFIX}{now.date().isoformat()}"
             if await asyncio.to_thread(edb.find_by_source, self.db_path, source) is not None:
                 return
-            nice = f"{day[8:10]}/{day[5:7]}/{day[:4]}"
-            await enc.create(text=f"🍾 Cargar las embotelladas del {nice} (UTC): exportá el log de embotelladas de Smogg y el de Smogged y subilos "
-                                  f"juntos con /eco embo cargar-dia (archivo + smogged). Se cargan todos los días anteriores a hoy sin repetir lo ya cargado; el bot avisa qué jugadores "
-                                  f"no encontró. La tarea se cierra sola al cargarlo.",
+            missing = await asyncio.to_thread(self._embo_missing, now.date())
+            asked = {p for pairs in (await asyncio.to_thread(self._embo_task_pairs, ("scheduled", "publishing", "open", "taken"))).values()
+                     for p in pairs}
+            missing = [p for p in missing if p not in asked]
+            if not missing:
+                return
+            await self._db(eco.set_setting, f"embo_task:{source}", json.dumps([list(p) for p in missing]))
+            await enc.create(text=f"🍾 Faltan logs de embotelladas que el recolector no trajo (días UTC): {self.embo_missing_text(missing)}. "
+                                  f"Abrí en el juego el log de energía de esa guild con el recolector abierto (pasando las páginas hasta esos días), "
+                                  f"o exportalo y subilo en la web (Embotelladas → Cargar log) o con /eco embo cargar-dia. "
+                                  f"La tarea se cierra sola cuando estén todos.",
                              created_by=self.bot.user.id, source=source)
         except Exception:
             traceback.print_exc()
