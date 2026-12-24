@@ -120,6 +120,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
     import alters_db
     import bombs_db
     import cores_db as odb
+    import cta_topos
     import ctautil as cu
     import foco_db as fdb
     import guildcheck_db as gdb
@@ -150,6 +151,8 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
     ws, _we = gdb.week_bounds(0, now)
     week = adb.build(db_path, guild_id, uids, ws, now, now=now) if uids else {}
     season0 = rdb.season_start()
+    bomb_people = cta_topos.bomb_people(db_path, guild_id, [u for u, i in members.items() if cu.BOMB_ROLE_ID in i.get("role_ids", ())])
+    topos = cta_topos.rates(db_path, guild_id, bomb_people)
 
     names_of: Dict[int, List[str]] = {}
     for uid in uids:
@@ -206,6 +209,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                     "guild_time": {g: [tenure.get(g, 0) // 3600, season.get(g, 0) // 3600] for g in set(tenure) | set(season)},
                     "fame_since": f.fama_desde.isoformat() if f and f.fama_desde else None,
                     "season": rdb.SEASON_NUMBER, "joined": f.ingreso.isoformat() if f and f.ingreso else None,
+                    "topo": topos.get(uid),          # [CTA en voz sin anotarse, CTA en voz, última]; None = nunca en voz
                 },
             })
         warnings = [{"id": int(r["id"]), "discord_id": str(r["user_id"]), "reason": (r["reason"] or "")[:300],

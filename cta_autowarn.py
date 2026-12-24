@@ -1,8 +1,8 @@
 """Warnings automáticos de una CTA terminada (sin Discord):
 · anotado y NO aparece en el killboard (solo con killboard cargado y personaje registrado),
-· estuvo en voz (el mínimo de ctavoice) sin estar anotado (los Bomb no cuentan),
 · en el killboard usó un arma distinta a la de su posición (sin tier ni encantamiento; ver killboards.weapon_mismatches),
 · skipper: figuraba en la lista de conectados y no se anotó ni aparece en el killboard (solo con personaje registrado).
+Estar en voz sin anotarse NO es warning: se cuenta aparte como % de topo (ver cta_topos).
 
 Se guarda qué warning generó cada motivo: al recalcular (killboard cargado o borrado) no se duplica nada
 y se borran los automáticos que dejaron de corresponder."""
@@ -14,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS cta_auto_warnings (
     cta_id     INTEGER NOT NULL,
     user_id    INTEGER NOT NULL,
-    kind       TEXT NOT NULL,          -- voice_extra | kb_missing | weapon_mismatch | skipper
+    kind       TEXT NOT NULL,          -- kb_missing | weapon_mismatch | skipper
     warning_id INTEGER NOT NULL,
     PRIMARY KEY (cta_id, user_id, kind)
 );
@@ -26,13 +26,13 @@ CREATE TABLE IF NOT EXISTS cta_auto_warning_dms (   -- a quién ya se le avisó 
 );
 """
 
-KINDS = ("voice_extra", "kb_missing", "weapon_mismatch", "skipper")   # orden en el hilo de stats
+KINDS = ("kb_missing", "weapon_mismatch", "skipper")   # orden en el hilo de stats
+RETIRED_KINDS = ("voice_missing", "voice_extra")          # ya no son warnings: init_schema borra los que quedaron
 
 
 def reason(kind: str, title: str) -> str:
     return {
         "kb_missing": f"{title}: se anotó y no aparece en el killboard",
-        "voice_extra": f"{title}: estuvo en el canal de voz sin estar anotado",
         "weapon_mismatch": f"{title}: usó un arma distinta a la de su posición",
         "skipper": f"{title}: estaba conectado y no se anotó ni aparece en el killboard",
     }[kind]
@@ -44,25 +44,21 @@ def init_schema(db_path: str) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
-        with write_tx(conn):       # el warning por no estar en voz se eliminó: se borran los que quedaron
-            conn.execute("DELETE FROM warnings WHERE id IN (SELECT warning_id FROM cta_auto_warnings WHERE kind='voice_missing')")
-            conn.execute("DELETE FROM cta_auto_warnings WHERE kind='voice_missing'")
-            conn.execute("DELETE FROM cta_auto_warning_dms WHERE kind='voice_missing'")
+        with write_tx(conn):
+            for kind in RETIRED_KINDS:
+                conn.execute("DELETE FROM warnings WHERE id IN (SELECT warning_id FROM cta_auto_warnings WHERE kind=?)", (kind,))
+                conn.execute("DELETE FROM cta_auto_warnings WHERE kind=?", (kind,))
+                conn.execute("DELETE FROM cta_auto_warning_dms WHERE kind=?", (kind,))
     finally:
         conn.close()
 
 
-def compute(positions: Iterable[dict], voice_secs: Dict[int, float], min_secs: int,
-            kb_loaded: bool, chars: Dict[int, Set[str]], kb_names: Iterable[str],
+def compute(positions: Iterable[dict], kb_loaded: bool, chars: Dict[int, Set[str]], kb_names: Iterable[str],
             weapon_wrong: Iterable[int] = (), skippers: Iterable[int] = ()) -> Dict[str, Set[int]]:
     """skippers: user_id de los nombres de kb_skips (ya calculados por killboard_db.recompute_skips)."""
-    """positions: filas de cta_positions (slot_key 'bomb' = anotado como Bomb). chars: {user_id: {name_norm}}."""
+    """positions: filas de cta_positions (Bomb y Combat Looter incluidos). chars: {user_id: {name_norm}}."""
     signed = {int(p["user_id"]) for p in positions}
-    bombs = {int(p["user_id"]) for p in positions if p.get("slot_key") == "bomb"}
     out = {k: set() for k in KINDS}
-    if voice_secs:                                    # sin datos de voz (no hubo seguimiento) no se compara
-        voice = {u for u, s in voice_secs.items() if s >= min_secs}
-        out["voice_extra"] = voice - signed - bombs
     if kb_loaded:
         names = set(kb_names)
         out["kb_missing"] = {u for u in signed if chars.get(u) and not (chars[u] & names)}

@@ -89,6 +89,25 @@ class StatsWebTests(unittest.TestCase):
         self.assertEqual([x["discord_id"] for x in p["ausencias"]], [str(BOB)])
         self.assertEqual(statsweb.payload_hash(p), statsweb.payload_hash(p))
 
+    def test_topo_en_el_detalle(self):
+        import ctavoice
+        ctavoice.init_schema(self.db)
+        conn = connect(self.db)
+        try:
+            conn.execute("ALTER TABLE cta_runs ADD COLUMN final_state TEXT")
+            for cid in (1, 2):
+                conn.execute("INSERT INTO cta_runs(id, guild_id, status, closes_at, final_state) VALUES (?,?,'closed','2026-12-01T20:00:00+00:00','finished')", (cid, GUILD))
+                for uid in (ALICE, BOB):
+                    conn.execute("INSERT INTO cta_voice_sessions(cta_id, user_id, joined_at, left_at) VALUES (?,?,?,?)",
+                                 (cid, uid, "2026-12-01T20:00:00+00:00", "2026-12-01T20:30:00+00:00"))
+            conn.execute("INSERT INTO cta_positions(cta_id, user_id, slot_key) VALUES (1,?,'P1-1')", (BOB,))
+        finally:
+            conn.close()
+        p = statsweb.collect(self.db, GUILD, {u: {"name": str(u), "guild": "Smogg", "role_ids": []} for u in (ALICE, BOB)})
+        topo = {x["discord_id"]: x["detail"]["topo"] for x in p["players"]}
+        self.assertEqual(topo[str(BOB)], [1, 2, "2026-12-01T20:30:00+00:00"])
+        self.assertEqual(topo[str(ALICE)], [0, 2, None])                           # integrante de una bomb: nunca es topo
+
     def test_winrate_parties_bombs(self):
         import ctautil as cu
         cu.init_positions(self.db)
