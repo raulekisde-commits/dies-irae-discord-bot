@@ -381,6 +381,38 @@ class AutowarnDMTests(KBBase):
         self.assertEqual(self.dms, [])
 
 
+class TopoThreadTests(KBBase):
+    """En voz sin anotarse: sale aparte en el hilo de stats, no crea warning y no incluye a la gente de bomb."""
+    def test_hilo_de_stats(self):
+        import bombs_db
+        bombs_db.init_schema(self.db)
+        b = bombs_db.create_bomb(self.db, GUILD_ID, "Bomb A", 42, 105, 1)
+        bombs_db.add_member(self.db, int(b["id"]), 106, 1)
+        c = connect(self.db)
+        c.execute("ALTER TABLE cta_runs ADD COLUMN guild_id INTEGER"); c.execute("ALTER TABLE cta_runs ADD COLUMN title TEXT")
+        c.execute("UPDATE cta_runs SET guild_id=?, title='CTA X' WHERE id=5", (GUILD_ID,))
+        c.execute("INSERT INTO cta_positions(cta_id,user_id,slot_key,role_id) VALUES (5,107,'bomb',1)")
+        c.close()
+        for uid in (104, 105, 106, 107):                                          # topo, caller de bomb, de la bomb, anotado como Bomb
+            cv.user_joined(self.db, 5, uid, kb_dt(0)); cv.user_left(self.db, 5, uid, kb_dt(30))
+        sent = []
+
+        async def send(text, **_):
+            sent.append(text)
+            return discord.Object(id=1)
+        self.thread.send = send
+        self.bot.get_channel = lambda _i: self.thread
+        type(self.cog)._autowarn_col_ready = False
+        run(self.cog.refresh_auto_warnings(5))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Nadie tiene warnings", sent[0])
+        self.assertIn("En voz sin anotarse** (1)", sent[0])
+        self.assertIn("<@104>", sent[0])
+        c = connect(self.db)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM warnings").fetchone()[0], 0)
+        c.close()
+
+
 class GameInfoSourceTests(KBBase):
     """Los killboards se bajan de la API oficial de Albion (como el analizador de la web) y AlbionBB queda de respaldo."""
     def test_carga_desde_api_oficial_con_paginas(self):

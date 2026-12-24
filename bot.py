@@ -6938,7 +6938,7 @@ async def cta_create_stats_panel_once(run: dict, actor_id: int) -> str:
 
 async def cta_post_voice_lists(run_id: int):
     """Al terminar la CTA (recién ahí hay datos de voz completos): el hilo de stats solo muestra los warnings automáticos,
-    agrupados por caso (anotados sin voz, en voz sin anotar, sin killboard, otra arma, skippers)."""
+    agrupados por caso (sin killboard, otra arma, skippers), y aparte los que estuvieron en voz sin anotarse (topos, no es warning)."""
     kb_cog = bot.get_cog("KillboardCog")
     if kb_cog is not None:
         await kb_cog.refresh_auto_warnings(run_id)

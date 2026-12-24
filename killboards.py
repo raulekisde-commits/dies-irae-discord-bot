@@ -14,6 +14,7 @@ from discord.ext import commands
 import ctautil as cu
 import ctavoice as cv
 import cta_autowarn as aw
+import cta_topos
 import killboard_db as kb
 import registration_db as rdb
 import splits_db as sdb
@@ -40,6 +41,7 @@ BASE_URL = f"https://api.albionbb.com/{REGION}"
 GAMEINFO_BASE = os.getenv("KB_GAMEINFO_BASE", "https://gameinfo.albiononline.com").rstrip("/")   # Smogg/Smogged están en Américas
 GI_PAGE, GI_MAX_PAGES = 51, 40                           # 51 = máximo por pedido de la API; 40 páginas ≈ 2000 muertes
 RESULTS_BATCH = 150                                     # killboards viejos por uso de /killboard resultados
+from permisos import BOMB_ROLE_ID
 from permisos import STAFF_ROLE_ID
 from permisos import CALLER_ROLE_ID
 from permisos import OPINOLOGO_ROLE_ID
@@ -732,7 +734,6 @@ class KillboardCog(commands.Cog):
 
     _autowarn_col_ready = False
     AUTOWARN_HEADERS = {
-        "voice_extra": "🎧 **Estuvieron en voz sin estar anotados**",
         "kb_missing": "🗡️ **Anotados que NO aparecen en el killboard**",
         "weapon_mismatch": "🔀 **Usaron otra arma que la de su posición**",
         "skipper": "🚫 **Skippers** (conectados, sin anotarse y sin killboard)",
@@ -770,8 +771,8 @@ class KillboardCog(commands.Cog):
                 weapon_rows = weapon_mismatches(await self.expected_weapons(cta_id) or {}, regs, await self.run(kb.weapons_of_cta, cta_id))
             skip_names = {kb.norm(n): n for n in await self.run(kb.skips_of_cta, cta_id)}
             skippers = {name2id[n] for n in skip_names if n in name2id}
-            desired = aw.compute(await self.run(cu.positions, cta_id), await self.run(cv.seconds_by_user, cta_id), cv.MIN_PRESENT_SECONDS,
-                                 kb_loaded, chars, await self.run(kb.names_in_cta, cta_id), [r[0] for r in weapon_rows], skippers)
+            positions = await self.run(cu.positions, cta_id)
+            desired = aw.compute(positions, kb_loaded, chars, await self.run(kb.names_in_cta, cta_id), [r[0] for r in weapon_rows], skippers)
             title = run.get("title") or f"CTA {run.get('composition_name')} #{cta_id}"
             added, removed = await self.run(aw.reconcile, int(run["guild_id"]), cta_id, desired, title, self.bot.user.id)
             name_of = self.weapon_name or (lambda w: w)
@@ -796,6 +797,13 @@ class KillboardCog(commands.Cog):
                                  "\n".join(f"• <@{u}>{extra.get(kind, {}).get(u, '')}" for u in ids))
             pending = [t for t, ok in (("killboard", kb_loaded), ("lista de conectados", bool(online))) if not ok]
             text = f"⚠️ **Warnings automáticos** · {discord.utils.escape_markdown(title)}\n\n" + ("\n\n".join(parts) or "✅ Nadie tiene warnings.")
+            guild = self.bot.get_guild(int(run["guild_id"]))
+            bomb_role = guild.get_role(BOMB_ROLE_ID) if guild else None
+            bombs = await self.run(cta_topos.bomb_people, int(run["guild_id"]), [m.id for m in getattr(bomb_role, "members", [])])
+            topos = sorted(cta_topos.of_cta(await self.run(cv.present_users, cta_id), positions, bombs))
+            if topos:
+                text += (f"\n\n🕳️ **En voz sin anotarse** ({len(topos)}) · no es warning, suma al % de topo de la web\n"
+                         + "\n".join(f"• <@{u}>" for u in topos))
             if pending:
                 text += "\n\n⏳ Falta cargar: " + " y ".join(pending) + " (se actualiza solo al cargarlo)."
             chunks = _chunks(text)
