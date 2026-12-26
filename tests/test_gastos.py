@@ -51,7 +51,7 @@ class GastosTests(DiscordBase):
 
     def load(self, monto="500k", tab="Pociones", lugar="ho", foto=None):
         m = self.open(self.alice).modals[-1]
-        m.monto.value, m.tab.value, m.lugar.values, m.foto.values = monto, tab, [lugar], [foto or Photo()]
+        m.monto.value, m.tab.value, m.lugar.values, m.foto.values = monto, tab, [lugar], foto if isinstance(foto, list) else [foto or Photo()]
         i = self.inter(self.alice); run(m.on_submit(i)); return i
 
     def press(self, who, ok):
@@ -75,9 +75,21 @@ class GastosTests(DiscordBase):
     def test_datos_invalidos_no_publican(self):
         self.canal(self.council); n = len(self.review.sent)
         self.assertIn("❌", self.load(monto="mucho").text)
-        self.assertIn("imagen", self.load(foto=Photo("video/mp4")).text)
+        self.assertIn("imágenes", self.load(foto=[Photo(), Photo("video/mp4")]).text)
         self.assertIn("tab", self.load(tab="  ").text)
         self.assertEqual(len(self.review.sent), n)
+
+    def test_varias_fotos(self):
+        self.canal(self.council)
+        self.assertEqual(self.open(self.alice).modals[-1].foto.max_values, 10)
+        files, send = [], self.review.send
+
+        async def spy(*a, **kw):
+            files.extend(kw["files"]); return await send(*a, **kw)
+        self.review.send = spy
+        self.assertIn("enviado", self.load(foto=[Photo(), Photo("image/jpeg"), Photo()]).text)
+        self.assertEqual(gdb.by_message(self.db, self.review.sent[-1].id)["photo"], "compra1.png,compra2.jpg,compra3.png")
+        self.assertEqual([f.filename for f in files], ["compra1.png", "compra2.jpg", "compra3.png"])
 
     def test_aprobar_con_el_monto_puesto(self):
         self.canal(self.council)

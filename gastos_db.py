@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS gastos (
     paid_amount INTEGER,
     tab TEXT NOT NULL,
     place TEXT NOT NULL CHECK (place IN ('ho', 'city')),
-    photo TEXT NOT NULL,
+    photo TEXT NOT NULL,                       -- nombres de los adjuntos, separados por coma
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
     message_id INTEGER,
     created_at TEXT NOT NULL,

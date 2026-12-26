@@ -16,6 +16,7 @@ from permisos import is_council_or_admin, is_member
 
 NO_MENTIONS = discord.AllowedMentions.none()
 IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+MAX_PHOTOS = 10                            # tope de Discord por formulario y por mensaje
 PLACES = {"ho": "HO", "city": "City"}
 bs.register("gastos", "Gastos", 0, "Acá llegan los pedidos de /gastos para que el Council los apruebe")
 
@@ -40,9 +41,9 @@ class GastoModal(discord.ui.Modal):
         self.monto = discord.ui.TextInput(label=None, placeholder="500000, 500k o 1.5m", max_length=20)
         self.tab = discord.ui.TextInput(label=None, max_length=100)
         self.lugar = discord.ui.Select(placeholder="Elegí uno", options=[discord.SelectOption(label=v, value=k) for k, v in PLACES.items()])
-        self.foto = discord.ui.FileUpload(min_values=1, max_values=1, required=True)
+        self.foto = discord.ui.FileUpload(min_values=1, max_values=MAX_PHOTOS, required=True)
         self.add_item(discord.ui.Label(text="Monto gastado", component=self.monto))
-        self.add_item(discord.ui.Label(text="Foto de la compra", component=self.foto))
+        self.add_item(discord.ui.Label(text="Fotos de la compra", description=f"Hasta {MAX_PHOTOS} imágenes", component=self.foto))
         self.add_item(discord.ui.Label(text="¿En qué tab lo dejaste?", component=self.tab))
         self.add_item(discord.ui.Label(text="¿Fue en HO o en City?", component=self.lugar))
 
@@ -126,30 +127,29 @@ class GastosCog(commands.Cog):
         if not tab or place not in PLACES:
             return await _say(interaction, "❌ Falta la tab o si fue en HO o en City. Usá `/gastos` de nuevo.")
         ctype = lambda a: (getattr(a, "content_type", None) or "").split(";")[0]
-        img = next((a for a in files if ctype(a) in IMAGE_EXT), None)
-        if img is None:
-            return await _say(interaction, "❌ La foto tiene que ser una imagen (PNG, JPG, WEBP o GIF). Usá `/gastos` de nuevo.")
+        if not files or any(ctype(a) not in IMAGE_EXT for a in files):
+            return await _say(interaction, "❌ Las fotos tienen que ser imágenes (PNG, JPG, WEBP o GIF). Usá `/gastos` de nuevo.")
         limit = getattr(interaction.guild, "filesize_limit", None)
-        if limit and (getattr(img, "size", 0) or 0) > limit:
-            return await _say(interaction, f"❌ La foto pesa demasiado (máximo {limit // 1048576} MB).")
+        if limit and any((getattr(a, "size", 0) or 0) > limit for a in files):
+            return await _say(interaction, f"❌ Una de las fotos pesa demasiado (máximo {limit // 1048576} MB cada una).")
         await interaction.response.defer(ephemeral=True, thinking=True)
         channel = self.bot.get_channel(bs.get("gastos"))
         if channel is None:
             return await _say(interaction, "❌ No encuentro el canal donde se revisan los gastos. Avisale al Council.")
-        photo = "compra" + IMAGE_EXT[ctype(img)]
+        names = [f"compra{n}{IMAGE_EXT[ctype(a)]}" for n, a in enumerate(files, 1)]
         try:
-            file = await img.to_file(filename=photo)
+            attached = [await a.to_file(filename=name) for a, name in zip(files, names)]
         except Exception:
             traceback.print_exc()
-            return await _say(interaction, "❌ No pude descargar la foto. Probá de nuevo.")
-        gid = await self.run(gdb.create, guild_id=self.guild_id, user_id=interaction.user.id, amount=amount, tab=tab, place=place, photo=photo)
-        g = {"id": gid, "user_id": interaction.user.id, "amount": amount, "tab": tab, "place": place, "photo": photo, "status": "pending"}
+            return await _say(interaction, "❌ No pude descargar las fotos. Probá de nuevo.")
+        gid = await self.run(gdb.create, guild_id=self.guild_id, user_id=interaction.user.id, amount=amount, tab=tab, place=place, photo=",".join(names))
+        g = {"id": gid, "user_id": interaction.user.id, "amount": amount, "tab": tab, "place": place, "status": "pending"}
         try:
-            msg = await channel.send(embed=self.embed(g), file=file, view=ReviewView(self), allowed_mentions=NO_MENTIONS)
+            msg = await channel.send(embed=self.embed(g), files=attached, view=ReviewView(self), allowed_mentions=NO_MENTIONS)
         except Exception:
             traceback.print_exc()
             await self.run(gdb.drop, gid)
-            return await _say(interaction, "❌ No pude mandar tu gasto al Council. Probá de nuevo o avisales.")
+            return await _say(interaction, "❌ No pude mandar tu gasto al Council. Probá de nuevo (con menos fotos, si subiste varias) o avisales.")
         await self.run(gdb.set_message, gid, msg.id)
         await _say(interaction, f"✅ Gasto #{gid} enviado: {coins(amount)}. Te aviso por privado cuando el Council lo resuelva.")
 
@@ -168,8 +168,7 @@ class GastosCog(commands.Cog):
             e.add_field(name="Motivo del rechazo", value=g["reject_reason"][:1024], inline=False)
         if g.get("decided_at"):
             e.add_field(name="Resuelto", value=f"<t:{int(datetime.fromisoformat(g['decided_at']).timestamp())}:f>", inline=False)
-        e.set_image(url=f"attachment://{g['photo']}")
-        return e
+        return e                                              # las fotos van como adjuntos del mensaje: Discord las muestra juntas
 
     # ---------- resolver (solo Council) ----------
     async def _pending(self, interaction: discord.Interaction):
@@ -191,7 +190,7 @@ class GastosCog(commands.Cog):
 
     async def _refresh(self, interaction: discord.Interaction, g: dict):
         try:
-            await interaction.message.edit(embed=self.embed(g), view=None)       # queda como registro, con la foto y sin botones
+            await interaction.message.edit(embed=self.embed(g), view=None)       # queda como registro, con las fotos y sin botones
         except Exception:
             traceback.print_exc()
 
