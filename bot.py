@@ -204,6 +204,13 @@ except Exception:
     async def setup_regear(*_a, _imp_err=_imp_err):
         raise RuntimeError('No se pudo importar regear.py (¿falta subirlo al repo?):\n' + _imp_err)
 try:
+    from gastos import setup_gastos
+except Exception:
+    import traceback as _tb
+    _imp_err = _tb.format_exc()
+    async def setup_gastos(*_a, _imp_err=_imp_err):
+        raise RuntimeError('No se pudo importar gastos.py (¿falta subirlo al repo?):\n' + _imp_err)
+try:
     from rolesmgmt import setup_rolesmgmt
 except Exception:
     import traceback as _tb
@@ -742,6 +749,7 @@ class MyBot(commands.Bot):
             await _safe_setup("mainrole", setup_mainrole, self, DB_PATH, GUILD_ID)
             await _safe_setup("bombs", setup_bombs, self, DB_PATH, GUILD_ID)
             await _safe_setup("regear", setup_regear, self, DB_PATH, GUILD_ID)
+            await _safe_setup("gastos", setup_gastos, self, DB_PATH, GUILD_ID)
             await _safe_setup("rolesmgmt", setup_rolesmgmt, self, DB_PATH, GUILD_ID)
             await _safe_setup("miembros", setup_miembros, self, DB_PATH, GUILD_ID)
             await _safe_setup("reactionroles", setup_reactionroles, self, DB_PATH, GUILD_ID)
@@ -10059,6 +10067,8 @@ HELP_SECTIONS = [
         ("!coinflip cantidad [cara|cruz]", "Habilitado con /eco perms-canal y /eco perms-comando", "Desafío de cara o cruz de 5 minutos (podés elegir tu lado con `!coinflip 5k cruz` o `/casino coinflip cantidad lado`; si no, sos cara y quien acepta toma el otro): lo acepta UNA persona y el que sale se queda con todo. Solo uno vivo a la vez (igual que !dados); el panel queda en el canal donde lo creás."),
         ("/casino apuestas todo opción · !apostartodo opción", "Todos (dentro del hilo)", "Apuesta TODO tu saldo a una opción de una apuesta abierta, con confirmación."),
         ("/panel shop [canal]", "Council", "Publica el Top Vendedores y el panel de compra del shop de la guild (botón Comprar → ticket con Seller)."),
+        ("/gastos", "Miembros", "Carga una compra hecha para la guild: pide el monto, una foto, en qué tab quedó y si fue en HO o en City. Llega al canal de gastos; el Council la aprueba (confirmando o cambiando el monto, que se suma al balance) o la rechaza con un motivo que le llega a la persona por privado."),
+        ("/canal gastos [canal]", "Council", "Define el canal donde llegan los pedidos de /gastos."),
         ("/canal logs guildshop [canal]", "Council", "Define el canal donde se registra cada transacción del Guild Shop."),
         ("/eco set-balance usuario cantidad", "Admin", "Deja el balance de una persona exactamente en ese número."),
         ("/eco eco-stats", "Staff", "Muestra el total de Wuju Coins cargado en el servidor."),
