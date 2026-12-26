@@ -1,4 +1,5 @@
-import json, os, sys, unittest
+import asyncio, json, os, sys, unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(HERE))
@@ -75,7 +76,7 @@ class RegearTests(DiscordBase):
         conn = connect(self.db); conn.execute(q, a); conn.close()
 
     def cta(self, cid=1, title="CTA 20 UTC", state="finished", kind="cta", signups=(), bombs=()):
-        self.sql("INSERT INTO cta_runs VALUES (?,?,5,'Castillo',?,?,'2026-12-26T20:00:00+00:00',?,?,?)", cid, GUILD_ID, json.dumps(SNAP), title, kind, state, f"2026-12-26T21:0{cid}:00")
+        self.sql("INSERT INTO cta_runs VALUES (?,?,5,'Castillo',?,?,'2026-12-26T20:00:00+00:00',?,?,?)", cid, GUILD_ID, json.dumps(SNAP), title, kind, state, f"2026-12-25T21:0{cid}:00")
         for who, key, opt in signups:
             self.sql("INSERT INTO cta_signups VALUES (?,?,?,?)", cid, who.id, key, opt)
             self.sql("INSERT INTO cta_positions VALUES (?,?,?,NULL,'x',0)", cid, who.id, key)
@@ -83,14 +84,23 @@ class RegearTests(DiscordBase):
             self.sql("INSERT INTO cta_bombs VALUES (?,?,?)", cid, who.id, bid)
 
     def publish(self):
-        i = self.inter(self.council); run(self.cog.publish_panel(i, self.review)); return i
+        """Elige los canales y cierra las CTA cargadas."""
+        i = self.inter(self.council); run(self.cog.configure(i, self.review))
+        for cid in range(1, 10):
+            run(self.cog.load_cta(cid))
+        return i
 
-    def panel(self):
-        e = self.panelch.sent[-1].embeds[0]
+    def expire(self, cta_id, minutes=1):
+        self.sql("UPDATE regear_panels SET expires_at=? WHERE cta_id=?", (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(), cta_id)
+
+    def panel(self, n=-1):
+        e = self.panelch.sent[n].embeds[0]
         return "\n".join([e.title or ""] + [f"{f[0]}\n{f[1]}" for f in e.fields])
 
-    def ask(self, who):
-        i = self.inter(who); run(self.cog.on_ask(i)); return i
+    def ask(self, who, n=-1, wait=True):
+        if wait:
+            self.cog._cooldown.clear(); self.cog._web_check = -1e9            # como si hubiera pasado la espera
+        i = self.inter(who, self.panelch, self.panelch.sent[n]); run(self.cog.on_ask(i)); return i
 
     def photo(self, who, cta_id=1, ph=None):
         i = self.inter(who); run(self.cog.on_photo(i, cta_id, [ph or Photo()])); return i
@@ -108,16 +118,70 @@ class RegearTests(DiscordBase):
         i = self.inter(who, self.review, i.message); run(modal.on_submit(i)); return i
 
     # ---------- panel ----------
-    def test_panel_muestra_la_ultima_cerrada(self):
+    def test_un_panel_por_cta_cerrada(self):
         self.rule("build", "hoja", 500000)
         self.cta(1); self.cta(2, "Cancelada", state="cancelled"); self.cta(3, "Content", kind="content"); self.cta(4, "Abierta", state=None)
-        i = self.inter(self.alice); run(self.cog.publish_panel(i, self.review)); self.assertIn("Council", i.text)
+        i = self.inter(self.alice); run(self.cog.configure(i, self.review)); self.assertIn("Council", i.text)
         self.publish()
+        self.assertEqual(len(self.panelch.sent), 1)
         t = self.panel()
         self.assertIn("CTA 20 UTC", t); self.assertIn("<t:1798315200:f>", t)
         self.assertIn("Hoja (P1-2): **500,000**", t); self.assertIn("Hoja (P2-1): **500,000**", t); self.assertNotIn("Sagrado", t)
-        self.cta(5, "CTA nueva"); run(self.cog.load_cta(5))
-        self.assertIn("CTA nueva", self.panel())
+        self.cta(5, "CTA nueva"); run(self.cog.load_cta(5)); run(self.cog.load_cta(5))
+        self.assertEqual(len(self.panelch.sent), 2)                           # otro abajo, y uno solo por CTA
+        self.assertIn("CTA nueva", self.panel()); self.assertIn("CTA 20 UTC", self.panel(0))
+        self.call("cmd_build", self.stf, "hoja", "7")
+        self.assertIn("**7**", self.panel(0)); self.assertIn("**7**", self.panel(1))     # la lista se actualiza en los dos
+
+    def test_el_panel_dura_una_hora(self):
+        self.rule("slot", "x3", 5); self.cta(1, signups=[(self.alice, "2:1", None), (self.bob, "2:1", None)]); self.cta(2, "Otra"); self.publish()
+        left = datetime.fromisoformat(rdb.panel_of(self.db, 1)["expires_at"]) - datetime.now(timezone.utc)
+        self.assertTrue(timedelta(minutes=59) < left <= timedelta(hours=1))
+        run(self.cog.close_expired()); self.assertFalse(self.panelch.sent[0].deleted)
+        self.expire(1)
+        self.assertIn("ya cerró", self.ask(self.alice, 0).text)
+        run(self.cog.close_expired())
+        self.assertEqual([m.deleted for m in self.panelch.sent], [True, False])
+        self.assertIn("Pedido enviado", self.photo(self.alice).text)          # ya tenía el formulario abierto
+        self.expire(1, 11)
+        self.assertIn("ya cerró", self.photo(self.bob).text)
+        self.assertNotIn("volver", self.decide(self.stf, False).text)         # rechazado con el panel cerrado
+        run(self.cog.load_cta(1)); self.assertEqual(len(self.panelch.sent), 2)
+
+    def test_se_va_el_panel_fijo_de_antes(self):
+        old = run(self.panelch.send("panel fijo"))
+        self.sql("INSERT INTO regear_config VALUES (?,?,?,?)", GUILD_ID, self.panelch.id, old.id, REVIEW_CH)
+        run(self.cog.close_expired()); self.assertTrue(old.deleted)
+        self.assertIsNone(rdb.get_config(self.db, GUILD_ID)["panel_message_id"])
+        self.cta(1); run(self.cog.load_cta(1)); self.assertEqual(len(self.panelch.sent), 2)     # sigue en el mismo canal sin reconfigurar
+
+    def test_configurar_recien_cerrada(self):
+        self.cta(1); now = datetime.now(timezone.utc)
+        self.sql("UPDATE cta_runs SET final_at=?", (now - timedelta(minutes=90)).isoformat())
+        run(self.cog.configure(self.inter(self.council), self.review)); self.assertEqual(len(self.panelch.sent), 0)
+        self.sql("UPDATE cta_runs SET final_at=?", (now - timedelta(minutes=5)).isoformat())
+        run(self.cog.configure(self.inter(self.council), self.review)); self.assertEqual(len(self.panelch.sent), 1)
+
+    def test_spam_del_boton(self):
+        self.rule("slot", "x3", 5); self.cta(signups=[(self.alice, "2:1", None), (self.bob, "1:1", None)]); self.publish()
+        for who in (self.outsider, self.bob):
+            self.assertIn("❌", self.ask(who).text)
+            posts = len(self.posts)
+            with mock.patch.object(self.cog, "run", side_effect=AssertionError("consultó la base")):
+                for _ in range(50):
+                    i = self.ask(who, wait=False)
+                    self.assertTrue(i.response.done); self.assertEqual(i.text, "")
+            self.assertEqual(len(self.posts), posts)
+        self.assertEqual(len(self.ask(self.alice, wait=False).modals), 1)     # a los demás no les afecta
+        self.cog._cooldown.clear(); posts = len(self.posts)
+        self.assertIn("no tiene regear", self.ask(self.bob, wait=False).text)
+        self.assertEqual(len(self.posts), posts)                              # la web se relee una vez cada COOLDOWN entre todos
+
+        async def juntos():
+            its = [self.inter(self.bob, self.panelch, self.panelch.sent[-1]) for _ in range(20)]
+            await asyncio.gather(*(self.cog.on_ask(i) for i in its)); return its
+        self.cog._cooldown.clear()
+        self.assertEqual(sum(bool(i.text) for i in run(juntos())), 1)
 
     def test_precedencia_y_opcion_elegida(self):
         cta = {"token": "T", "slots": rdb.cta_slots(SNAP, PARSED)}
@@ -213,10 +277,14 @@ class RegearTests(DiscordBase):
         self.review.fail_send = False
         self.assertIn("Pedido enviado", self.photo(self.alice).text)
 
-    def test_se_cerro_otra_cta_en_el_medio(self):
-        self.rule("slot", "x3", 5); self.cta(signups=[(self.alice, "2:1", None)]); self.publish()
-        self.cta(2, "Otra"); run(self.cog.load_cta(2))
-        self.assertIn("otra CTA", self.photo(self.alice, 1).text)
+    def test_dos_cta_seguidas(self):
+        self.rule("slot", "x3", 5)
+        self.cta(1, signups=[(self.alice, "2:1", None)]); self.cta(2, "Otra", signups=[(self.bob, "2:1", None)]); self.publish()
+        self.assertIn("No estabas anotado", self.ask(self.alice, 1).text)
+        self.assertEqual(self.ask(self.alice, 0).modals[0].cta_id, 1)
+        self.assertEqual(self.ask(self.bob, 1).modals[0].cta_id, 2)
+        self.assertIn("Pedido enviado", self.photo(self.alice, 1).text)
+        self.assertIn("Pedido enviado", self.photo(self.bob, 2).text)
 
     # ---------- comandos ----------
     def call(self, cmd, who, *a):

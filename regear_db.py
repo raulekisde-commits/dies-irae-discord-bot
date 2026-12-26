@@ -1,4 +1,4 @@
-"""Datos del regear de CTA (SQLite): la CTA cargada en el panel, los pedidos y la copia de la lista de aprobados de la web.
+"""Datos del regear de CTA (SQLite): un panel por CTA cerrada, los pedidos y la copia de la lista de aprobados de la web.
 
 La lista de aprobados (builds, parties, slots y bombs con su monto en Wuju Coins) vive en Supabase (tabla regear_rules, migración v46 de
 la web) y se cambia desde la web o con /regear. Acá se guarda la última copia, para que el panel ande aunque la web no responda."""
@@ -29,6 +29,14 @@ CREATE TABLE IF NOT EXISTS regear_ctas (
     title TEXT NOT NULL,
     created_at TEXT NOT NULL,
     data_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS regear_panels (
+    cta_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS regear_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,10 +98,15 @@ def get_config(db_path: str, guild_id: int) -> Optional[dict]:
     return _one(db_path, "SELECT * FROM regear_config WHERE guild_id=?", (guild_id,))
 
 
-def set_config(db_path: str, guild_id: int, channel_id: int, message_id: int, review_id: int) -> None:
-    _write(db_path, "INSERT INTO regear_config(guild_id, panel_channel_id, panel_message_id, review_channel_id) VALUES (?,?,?,?) "
-                    "ON CONFLICT(guild_id) DO UPDATE SET panel_channel_id=excluded.panel_channel_id, panel_message_id=excluded.panel_message_id, "
-                    "review_channel_id=excluded.review_channel_id", (guild_id, channel_id, message_id, review_id))
+def set_config(db_path: str, guild_id: int, channel_id: int, review_id: int) -> None:
+    _write(db_path, "INSERT INTO regear_config(guild_id, panel_channel_id, review_channel_id) VALUES (?,?,?) "
+                    "ON CONFLICT(guild_id) DO UPDATE SET panel_channel_id=excluded.panel_channel_id, "
+                    "review_channel_id=excluded.review_channel_id", (guild_id, channel_id, review_id))
+
+
+def forget_fixed_panel(db_path: str, guild_id: int) -> None:
+    """El panel fijo de antes (regear_config.panel_message_id) ya se borró del canal."""
+    _write(db_path, "UPDATE regear_config SET panel_message_id=NULL WHERE guild_id=?", (guild_id,))
 
 
 def get_cache(db_path: str, guild_id: int) -> dict:
@@ -111,7 +124,7 @@ def set_cache(db_path: str, guild_id: int, data: dict) -> bool:
     return True
 
 
-# ---------------------------------------------------------------- CTA cargada en el panel
+# ---------------------------------------------------------------- CTA de cada panel
 def cta_slots(snapshot: dict, parsed: Optional[dict]) -> Dict[str, dict]:
     """{"party:pos": {name, pid, id, builds: [{id, name}]}}: los puestos de la CTA con los ids y las builds que tiene la compo de la web."""
     parties = (parsed or {}).get("parties") or []
@@ -126,10 +139,10 @@ def cta_slots(snapshot: dict, parsed: Optional[dict]) -> Dict[str, dict]:
     return out
 
 
-def last_finished(db_path: str, guild_id: int) -> Optional[dict]:
-    """Última /cta cerrada (las canceladas y los /content no cuentan)."""
+def finished_run(db_path: str, guild_id: int, run_id: Optional[int] = None) -> Optional[dict]:
+    """La /cta cerrada `run_id`, o la última si no se indica (las canceladas y los /content no cuentan)."""
     return _one(db_path, "SELECT * FROM cta_runs WHERE guild_id=? AND final_state='finished' AND COALESCE(kind,'cta')='cta' "
-                         "ORDER BY final_at DESC, id DESC LIMIT 1", (guild_id,))
+                         "AND (? IS NULL OR id=?) ORDER BY final_at DESC, id DESC LIMIT 1", (guild_id, run_id, run_id))
 
 
 def save_cta(db_path: str, run: dict, title: str, token: Optional[str], slots: Dict[str, dict]) -> None:
@@ -138,12 +151,42 @@ def save_cta(db_path: str, run: dict, title: str, token: Optional[str], slots: D
            (int(run["id"]), int(run["guild_id"]), title, run["created_at"], json.dumps({"token": token, "slots": slots})))
 
 
-def loaded_cta(db_path: str, guild_id: int) -> Optional[dict]:
-    """La CTA del panel: la última cerrada que se cargó."""
-    r = _one(db_path, "SELECT c.* FROM regear_ctas c JOIN cta_runs r ON r.id=c.cta_id WHERE c.guild_id=? ORDER BY r.final_at DESC, r.id DESC LIMIT 1", (guild_id,))
+def get_cta(db_path: str, cta_id: int) -> Optional[dict]:
+    r = _one(db_path, "SELECT * FROM regear_ctas WHERE cta_id=?", (cta_id,))
     if r:
         r.update(json.loads(r.pop("data_json")))
     return r
+
+
+# ---------------------------------------------------------------- paneles (uno por CTA, con vencimiento)
+def add_panel(db_path: str, guild_id: int, cta_id: int, channel_id: int, message_id: int, expires_at: datetime) -> None:
+    _write(db_path, "INSERT INTO regear_panels(cta_id, guild_id, channel_id, message_id, expires_at) VALUES (?,?,?,?,?)",
+           (cta_id, guild_id, channel_id, message_id, expires_at.isoformat()))
+
+
+def panel_of(db_path: str, cta_id: int) -> Optional[dict]:
+    return _one(db_path, "SELECT * FROM regear_panels WHERE cta_id=?", (cta_id,))
+
+
+def panel_by_message(db_path: str, message_id: int) -> Optional[dict]:
+    return _one(db_path, "SELECT * FROM regear_panels WHERE message_id=?", (message_id,))
+
+
+def open_panels(db_path: str, guild_id: int) -> List[dict]:
+    """Paneles que siguen en el canal, vencidos o no."""
+    conn = connect(db_path)
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM regear_panels WHERE guild_id=? AND closed=0 ORDER BY cta_id", (guild_id,))]
+    finally:
+        conn.close()
+
+
+def close_panel(db_path: str, cta_id: int) -> None:
+    _write(db_path, "UPDATE regear_panels SET closed=1 WHERE cta_id=?", (cta_id,))
+
+
+def panel_active(panel: Optional[dict], grace: timedelta = timedelta(0)) -> bool:
+    return bool(panel) and datetime.now(timezone.utc) < datetime.fromisoformat(panel["expires_at"]) + grace
 
 
 def signup(db_path: str, cta_id: int, user_id: int) -> Optional[dict]:

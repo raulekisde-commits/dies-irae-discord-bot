@@ -79,13 +79,13 @@ class PanelsCog(commands.Cog):
             return await self._missing(interaction, "embo")
         await cog.publish_panel(interaction, canal)                # valida que sea Council
 
-    @panel.command(name="regear", description="(Council) Publica el panel para pedir el regear de la última CTA")
-    @app_commands.describe(revision="Canal donde llegan los pedidos para que el Staff los apruebe", canal="Canal donde publicar el panel (por defecto, este canal)")
+    @panel.command(name="regear", description="(Council) Elige dónde sale el panel de regear al cerrar cada CTA y dónde lo revisa el Staff")
+    @app_commands.describe(revision="Canal donde llegan los pedidos para que el Staff los apruebe", canal="Canal donde sale el panel al cerrar cada CTA (por defecto, este canal)")
     async def regear(self, interaction: discord.Interaction, revision: discord.TextChannel, canal: Optional[discord.TextChannel] = None):
         cog = self.bot.get_cog("RegearCog")
         if cog is None:
             return await self._missing(interaction, "regear")
-        await cog.publish_panel(interaction, revision, canal)      # valida que sea Council
+        await cog.configure(interaction, revision, canal)      # valida que sea Council
 
 
 async def setup_panels(bot: commands.Bot, guild_id: int) -> PanelsCog:
