@@ -10067,7 +10067,7 @@ HELP_SECTIONS = [
         ("!coinflip cantidad [cara|cruz]", "Habilitado con /eco perms-canal y /eco perms-comando", "Desafío de cara o cruz de 5 minutos (podés elegir tu lado con `!coinflip 5k cruz` o `/casino coinflip cantidad lado`; si no, sos cara y quien acepta toma el otro): lo acepta UNA persona y el que sale se queda con todo. Solo uno vivo a la vez (igual que !dados); el panel queda en el canal donde lo creás."),
         ("/casino apuestas todo opción · !apostartodo opción", "Todos (dentro del hilo)", "Apuesta TODO tu saldo a una opción de una apuesta abierta, con confirmación."),
         ("/panel shop [canal]", "Council", "Publica el Top Vendedores y el panel de compra del shop de la guild (botón Comprar → ticket con Seller)."),
-        ("/gastos", "Miembros", "Carga una compra hecha para la guild: pide el monto, una foto, en qué tab quedó y si fue en HO o en City. Llega al canal de gastos; el Council la aprueba (confirmando o cambiando el monto, que se suma al balance) o la rechaza con un motivo que le llega a la persona por privado."),
+        ("/gastos", "Miembros", "Carga una compra hecha para la guild: pide el monto, las fotos (hasta 10), en qué tab quedó y si fue en HO o en City. Llega al canal de gastos; el Council la aprueba (confirmando o cambiando el monto, que se suma al balance) o la rechaza con un motivo que le llega a la persona por privado."),
         ("/canal gastos [canal]", "Council", "Define el canal donde llegan los pedidos de /gastos."),
         ("/canal logs guildshop [canal]", "Council", "Define el canal donde se registra cada transacción del Guild Shop."),
         ("/eco set-balance usuario cantidad", "Admin", "Deja el balance de una persona exactamente en ese número."),
