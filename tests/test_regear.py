@@ -95,12 +95,16 @@ class RegearTests(DiscordBase):
     def photo(self, who, cta_id=1, ph=None):
         i = self.inter(who); run(self.cog.on_photo(i, cta_id, [ph or Photo()])); return i
 
-    def decide(self, who, ok, msg=None, monto=None):
+    def decide(self, who, ok, msg=None, monto=None, razon="No se ve la muerte"):
         i = self.inter(who, self.review, msg or self.review.sent[-1])
-        run(self.cog.on_approve(i) if ok else self.cog.on_decide(i, False))
+        run(self.cog.on_review(i, ok))
         if not i.modals:
             return i
-        modal = i.modals[-1]; modal.monto.value = modal.monto.default if monto is None else monto     # el monto viene puesto
+        modal = i.modals[-1]
+        if ok:
+            modal.monto.value = modal.monto.default if monto is None else monto     # el monto viene puesto
+        else:
+            modal.razon.value = razon
         i = self.inter(who, self.review, i.message); run(modal.on_submit(i)); return i
 
     # ---------- panel ----------
@@ -159,8 +163,18 @@ class RegearTests(DiscordBase):
 
     def test_rechazado_puede_pedir_de_nuevo(self):
         self.rule("party", "p_dos", 10); self.cta(signups=[(self.alice, "2:1", None)]); self.publish()
-        self.photo(self.alice); self.decide(self.stf, False)
-        self.assertIn("Rechazado por", self.review.sent[-1].embeds[0].description)
+        self.photo(self.alice)
+        dms = []
+        async def dm(text): dms.append(text)
+        self.alice.send = dm; self.cog.bot.get_user = lambda uid: self.alice
+        self.assertIn("Solo el Staff", self.decide(self.alice, False).text)
+        self.assertIn("sigue pendiente", self.decide(self.stf, False, razon="  ").text)
+        self.assertEqual(dms, [])
+        self.assertNotIn("No pude avisarle", self.decide(self.stf, False).text)
+        self.assertIn("No se ve la muerte", dms[0])
+        e = self.review.sent[-1].embeds[0]
+        self.assertIn("Rechazado por", e.description)
+        self.assertEqual(dict((f[0], f[1]) for f in e.fields)["Razón"], "No se ve la muerte")
         self.assertEqual(self.bal(self.alice), 0)
         self.assertEqual(len(self.ask(self.alice).modals), 1)
         self.photo(self.alice); self.decide(self.stf, True)

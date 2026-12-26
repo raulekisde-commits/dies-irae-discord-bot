@@ -58,7 +58,10 @@ def init_schema(db_path: str) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
-        if "list_amount" not in {r["name"] for r in conn.execute("PRAGMA table_info(regear_requests)")}:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(regear_requests)")}
+        if "reject_reason" not in cols:
+            conn.execute("ALTER TABLE regear_requests ADD COLUMN reject_reason TEXT")
+        if "list_amount" not in cols:
             conn.execute("ALTER TABLE regear_requests ADD COLUMN list_amount INTEGER")     # monto de la lista, si el Staff pagó otro
     finally:
         conn.close()
@@ -241,8 +244,9 @@ def by_message(db_path: str, message_id: int) -> Optional[dict]:
     return _one(db_path, "SELECT * FROM regear_requests WHERE message_id=?", (message_id,))
 
 
-def decide(db_path: str, request_id: int, approve: bool, actor_id: int, amount: Optional[int] = None) -> Tuple[bool, dict]:
-    """Aprueba (y paga, en la misma transacción) o rechaza. `amount` = monto que eligió el Staff; None = el del pedido. (True, pedido) si se aplicó; (False, pedido) si ya estaba resuelto."""
+def decide(db_path: str, request_id: int, approve: bool, actor_id: int, amount: Optional[int] = None,
+           reason: Optional[str] = None) -> Tuple[bool, dict]:
+    """Aprueba (y paga, en la misma transacción) o rechaza. `amount` = monto que eligió el Staff; None = el del pedido. `reason` = por qué se rechaza. (True, pedido) si se aplicó; (False, pedido) si ya estaba resuelto."""
     conn = connect(db_path)
     try:
         with write_tx(conn):
@@ -250,12 +254,14 @@ def decide(db_path: str, request_id: int, approve: bool, actor_id: int, amount: 
                              ("approved" if approve else "rejected", actor_id, utcnow_iso(), request_id)).rowcount
             if n and approve and amount is not None:
                 conn.execute("UPDATE regear_requests SET list_amount=amount, amount=? WHERE id=? AND amount<>?", (int(amount), request_id, int(amount)))
+            if n and not approve:
+                conn.execute("UPDATE regear_requests SET reject_reason=? WHERE id=?", (reason, request_id))
             r = dict(conn.execute("SELECT * FROM regear_requests WHERE id=?", (request_id,)).fetchone())
             if n and approve:
-                reason, related = f"Regear — {r['cta_title']}"[:200], f"regear:{r['id']}"
+                tx_reason, related = f"Regear — {r['cta_title']}"[:200], f"regear:{r['id']}"
                 op = eco.tx_new_operation(conn, kind="add", actor_id=actor_id, request_key=related, total_amount=r["amount"],
-                                          target_count=1, reason=reason, related_id=related)
-                eco.tx_move(conn, op_id=op, user_id=r["user_id"], delta=r["amount"], mov_type="regear", reason=reason,
+                                          target_count=1, reason=tx_reason, related_id=related)
+                eco.tx_move(conn, op_id=op, user_id=r["user_id"], delta=r["amount"], mov_type="regear", reason=tx_reason,
                             actor_id=actor_id, related_id=related)
             return bool(n), r
     finally:
