@@ -6781,7 +6781,7 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
         cta_spawn(cta_post_loot_file(run))                # loot mezclado de los recolectores, unos minutos después
         regear = bot.get_cog("RegearCog")
         if regear is not None:
-            cta_spawn(regear.load_cta(run_id))            # queda cargada en el panel de regear
+            cta_spawn(regear.load_cta(run_id))            # publica el panel de regear de esta CTA (dura 1 hora)
     await cta_delete_thread(run)                          # el hilo donde se anotaron se borra al cerrar la CTA
     if cta_is_reset(run):
         await cta_reset_unpin(run)
@@ -9975,7 +9975,7 @@ HELP_SECTIONS = [
         ("/compo duplicar · renombrar · eliminar", "Council / Admin", "Copiar, renombrar o borrar una composición."),
         ("/compo legacy nombre activar", "Council / Admin", f"true/false: si está activada, en cada /cta con esa composición la Party 1 es solo para el rol Legacy los primeros {CTA_LEGACY_MINUTES} minutos."),
         ("/compo importar nombre compo [content] · actualizar nombre [compo]", "Council / Admin", "Trae una composición de la web de Smogg (cada posición toma el rol de Discord según el arma) y la vuelve a leer cuando la modificás, mostrando los cambios antes de aplicar. Las de AlbionZvZ se importan primero en la web (Composiciones → Importar de albionzvz). Con `compo` en actualizar, una composición que venía de AlbionZvZ pasa a usar la de Smogg."),
-        ("/regear build · slot · party · bomb · quitar · lista", "Staff, Council", "Qué builds, slots, parties y bombs tienen regear y cuántas Wuju Coins se pagan (lo mismo que Guild → Regear en la web). El panel para pedirlo se publica con `/panel regear`."),
+        ("/regear build · slot · party · bomb · quitar · lista", "Staff, Council", "Qué builds, slots, parties y bombs tienen regear y cuántas Wuju Coins se pagan (lo mismo que Guild → Regear en la web). El panel para pedirlo sale solo al cerrar cada CTA y dura 1 hora; los canales se eligen con `/panel regear`."),
         ("/compo builds nombre link", "Council / Admin", "Pone (o quita) el link de builds que aparece como «Builds» en el panel de la CTA."),
         ("/compo reglas listar|agregar|quitar|discord|restablecer", "Council / Admin", "Qué rol de combate (tank, healer, dps...) es cada arma. Viene con una lista por defecto y se puede editar."),
     ]),
