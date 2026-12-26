@@ -75,11 +75,11 @@ class ReviewView(discord.ui.View):
 
     @discord.ui.button(label="Aprobar", style=discord.ButtonStyle.success, custom_id="regear:ok")
     async def ok(self, interaction: discord.Interaction, button):
-        await self.cog.on_approve(interaction)
+        await self.cog.on_review(interaction, True)
 
     @discord.ui.button(label="Rechazar", style=discord.ButtonStyle.danger, custom_id="regear:no")
     async def no(self, interaction: discord.Interaction, button):
-        await self.cog.on_decide(interaction, False)
+        await self.cog.on_review(interaction, False)
 
 
 class DeathModal(discord.ui.Modal):
@@ -108,6 +108,22 @@ class ApproveModal(discord.ui.Modal, title="Aprobar regear"):
         except eco.AmountError as exc:
             return await _say(interaction, f"❌ {exc} El pedido sigue pendiente.")
         await self.cog.on_decide(interaction, True, amount)
+
+
+class RejectModal(discord.ui.Modal, title="Rechazar regear"):
+    """La razón se le manda por privado a la persona y queda en el registro."""
+    razon = discord.ui.TextInput(label="Razón", style=discord.TextStyle.paragraph, max_length=500, required=True,
+                                 placeholder="Se la mando por privado a la persona")
+
+    def __init__(self, cog: "RegearCog"):
+        super().__init__(timeout=600)
+        self.cog = cog
+
+    async def on_submit(self, interaction: discord.Interaction):
+        reason = str(self.razon.value or "").strip()
+        if not reason:
+            return await _say(interaction, "❌ Escribí la razón del rechazo. El pedido sigue pendiente.")
+        await self.cog.on_decide(interaction, False, reason=reason)
 
 
 class RegearCog(commands.Cog):
@@ -366,6 +382,8 @@ class RegearCog(commands.Cog):
         e.add_field(name="Slot", value=req["label"][:1024], inline=True)
         e.add_field(name="Monto", value=coins(req["amount"]) + (f"\n(en la lista: {eco.format_amount(req['list_amount'])})" if req.get("list_amount") else ""), inline=True)
         e.add_field(name="CTA", value=discord.utils.escape_markdown(req["cta_title"])[:1024], inline=False)
+        if req.get("reject_reason"):
+            e.add_field(name="Razón", value=req["reject_reason"][:1024], inline=False)
         if req.get("decided_at"):
             e.add_field(name="Resuelto", value=f"<t:{int(datetime.fromisoformat(req['decided_at']).timestamp())}:f>", inline=False)
         e.set_image(url=f"attachment://{req['photo']}")
@@ -376,38 +394,40 @@ class RegearCog(commands.Cog):
             out.append(b)
         return out
 
-    async def on_approve(self, interaction: discord.Interaction):
+    async def on_review(self, interaction: discord.Interaction, approve: bool):
         if not is_staff_or_council(interaction.user):
             return await _say(interaction, "🔒 Solo el Staff puede resolver los regear.")
         req = await self.run(rdb.by_message, interaction.message.id)
         if req is None:
             return await _say(interaction, "❌ No encuentro este pedido.")
         if req["status"] != "pending":
-            return await self.on_decide(interaction, True)        # ya resuelto: avisa y deja el mensaje al día
-        await interaction.response.send_modal(ApproveModal(self, req["amount"]))
+            return await self.on_decide(interaction, approve)     # ya resuelto: avisa y deja el mensaje al día
+        await interaction.response.send_modal(ApproveModal(self, req["amount"]) if approve else RejectModal(self))
 
-    async def on_decide(self, interaction: discord.Interaction, approve: bool, amount: Optional[int] = None):
+    async def on_decide(self, interaction: discord.Interaction, approve: bool, amount: Optional[int] = None,
+                        reason: Optional[str] = None):
         if not is_staff_or_council(interaction.user):
             return await _say(interaction, "🔒 Solo el Staff puede resolver los regear.")
         await interaction.response.defer(ephemeral=True, thinking=True)
         req = await self.run(rdb.by_message, interaction.message.id)
         if req is None:
             return await _say(interaction, "❌ No encuentro este pedido.")
-        applied, req = await self.run(rdb.decide, req["id"], approve, interaction.user.id, amount)
+        applied, req = await self.run(rdb.decide, req["id"], approve, interaction.user.id, amount, reason)
         try:
             await interaction.message.edit(embeds=self.review_embeds(req), view=None)     # queda como registro, sin botones y con las fotos
         except Exception:
             traceback.print_exc()
         if not applied:
             return await _say(interaction, f"ℹ️ Este pedido ya estaba {'aprobado' if req['status'] == 'approved' else 'rechazado'} por <@{req['decided_by']}>.")
-        await _say(interaction, f"✅ Regear pagado: {coins(req['amount'])} a <@{req['user_id']}>." if approve
-                   else f"Regear de <@{req['user_id']}> rechazado. Puede volver a pedirlo.")
+        aviso = ""
         try:
             user = self.bot.get_user(req["user_id"]) or await self.bot.fetch_user(req["user_id"])
             await user.send(f"✅ Tu regear de **{req['cta_title']}** fue aprobado: {coins(req['amount'])} en tu balance." if approve
-                            else f"❌ Tu regear de **{req['cta_title']}** fue rechazado. Si fue un error con la foto, podés pedirlo de nuevo.")
+                            else f"❌ Tu regear de **{req['cta_title']}** fue rechazado.\n**Razón:** {req['reject_reason']}\nSi lo podés corregir, pedilo de nuevo.")
         except Exception:
-            pass                                              # tiene los privados cerrados
+            aviso = " No pude avisarle por privado (puede tener los mensajes cerrados)."
+        await _say(interaction, (f"✅ Regear pagado: {coins(req['amount'])} a <@{req['user_id']}>." if approve
+                                 else f"Regear de <@{req['user_id']}> rechazado. Puede volver a pedirlo.") + aviso)
 
     # ---------- comandos ----------
     regear = app_commands.Group(name="regear", description="(Staff) Qué builds, slots, parties y bombs tienen regear", guild_only=True)
