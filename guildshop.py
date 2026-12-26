@@ -513,6 +513,27 @@ class GuildShopCog(commands.Cog):
             traceback.print_exc()
             await _reply(interaction, "❌ No pude guardar el canal.")
 
+    @canal.command(name="gastos", description="(Council) Canal donde llegan los pedidos de /gastos para que el Council los apruebe")
+    @app_commands.describe(canal="Canal de revisión (por defecto, este canal)")
+    async def canal_gastos(self, interaction: discord.Interaction, canal: Optional[discord.TextChannel] = None):
+        try:
+            if interaction.guild is None or not can_manage(interaction.user):
+                return await _reply(interaction, "❌ Solo el rol **Council**, el propietario o los administradores pueden usar este comando.")
+            channel = canal or interaction.channel
+            if channel is None or not hasattr(channel, "send"):
+                return await _reply(interaction, "❌ No puedo usar ese canal.")
+            try:
+                await channel.send("✅ Canal de **/gastos** configurado: acá llegan los pedidos para que el Council los apruebe.",
+                                   allowed_mentions=NO_MENTIONS)
+            except (discord.Forbidden, discord.HTTPException):
+                return await _reply(interaction, f"❌ No tengo permiso para escribir en {channel.mention}. No cambié nada.")
+            import botsettings as bs
+            await asyncio.to_thread(bs.set_value, "gastos", channel.id, interaction.user.id)
+            await _reply(interaction, f"✅ Los pedidos de /gastos van a llegar a {channel.mention}.")
+        except Exception:
+            traceback.print_exc()
+            await _reply(interaction, "❌ No pude guardar el canal.")
+
     # /canal dados vive acá porque el grupo "/canal" es único en el bot (Discord no permite repetirlo en otro módulo)
     @canal.command(name="dados", description="(Council) Canal donde se publican los paneles de !dados")
     @app_commands.describe(canal="Canal donde aparecerán los paneles de dados")
