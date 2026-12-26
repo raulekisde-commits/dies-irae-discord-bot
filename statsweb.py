@@ -388,7 +388,7 @@ def _bombs(conn, bomb_list: List[dict], bomb_ids: Dict[int, List[int]], fights: 
         kda_of = lambda v: round(v["kills"] / max(v["deaths"], 1), 2)   # sin asistencias: la API las trae mal
         n_fights = len(battles)
         mem = sorted((names[u] for u in in_bomb.get(bid, []) if names.get(u)), key=str.casefold)
-        out.append({"name": b["name"], "members": int(b.get("n") or 0), "signups": len(sg), "ctas": len({c for c, _u in sg}),
+        out.append({"id": bid, "name": b["name"], "members": int(b.get("n") or 0), "signups": len(sg), "ctas": len({c for c, _u in sg}),
                     "fights": n_fights, "wins": sum(1 for w in battles.values() if w), **tot,
                     "kda": round(tot["kills"] / max(tot["deaths"], 1), 2),
                     "kills_fight": round(tot["kills"] / n_fights, 2) if n_fights else 0,

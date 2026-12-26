@@ -1,4 +1,4 @@
-"""Grupo /panel: publica paneles en el canal (apuestas, cambiomoneda, reclutamiento, foco, shop, coaching, wujupon, embo)."""
+"""Grupo /panel: publica paneles en el canal (apuestas, cambiomoneda, reclutamiento, foco, shop, coaching, wujupon, embo, regear)."""
 import traceback
 from typing import Optional
 
@@ -78,6 +78,14 @@ class PanelsCog(commands.Cog):
         if cog is None:
             return await self._missing(interaction, "embo")
         await cog.publish_panel(interaction, canal)                # valida que sea Council
+
+    @panel.command(name="regear", description="(Council) Publica el panel para pedir el regear de la última CTA")
+    @app_commands.describe(revision="Canal donde llegan los pedidos para que el Staff los apruebe", canal="Canal donde publicar el panel (por defecto, este canal)")
+    async def regear(self, interaction: discord.Interaction, revision: discord.TextChannel, canal: Optional[discord.TextChannel] = None):
+        cog = self.bot.get_cog("RegearCog")
+        if cog is None:
+            return await self._missing(interaction, "regear")
+        await cog.publish_panel(interaction, revision, canal)      # valida que sea Council
 
 
 async def setup_panels(bot: commands.Bot, guild_id: int) -> PanelsCog:

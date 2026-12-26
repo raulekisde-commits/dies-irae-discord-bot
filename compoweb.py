@@ -244,7 +244,8 @@ def parse_smogg(data: dict) -> Tuple[dict, Dict[str, dict]]:
     parties = []
     for i, p in enumerate(data["parties"], start=1):
         slots = [[b for b in (slot or []) if b in builds_in][:3] for slot in (p.get("slots") or [])]
-        parties.append({"title": p.get("title") or f"Party {i}", "slots": slots, "labels": list(p.get("labels") or [])})
+        parties.append({"title": p.get("title") or f"Party {i}", "slots": slots, "labels": list(p.get("labels") or []),
+                        "pid": p.get("pid"), "ids": list(p.get("ids") or [])})     # ids de la party y de cada posición (regear)
     parsed = {"title": data.get("title") or "", "parties": parties, "source": "smogg",
               "weapons": {bid: b["weapon"] for bid, b in builds_in.items() if b.get("weapon")},
               "weapon_alts": {bid: b["weapon_alts"] for bid, b in builds_in.items() if b.get("weapon_alts")},

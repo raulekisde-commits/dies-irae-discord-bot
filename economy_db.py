@@ -133,6 +133,7 @@ MOVEMENT_LABELS = {
     "roulette_win": "Premio de ruleta",
     "roulette_refund": "Devolución de ruleta",
     "embo_purchase": "Compra de embo",
+    "regear": "Regear",
     "embo_payment": "Pago de embo",
 }
 
