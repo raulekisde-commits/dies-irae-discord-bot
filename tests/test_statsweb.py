@@ -70,6 +70,13 @@ class StatsWebTests(unittest.TestCase):
         members = {ALICE: {"name": "Alice", "guild": "Smogg", "role_ids": [tank, healer, 1]},
                    BOB: {"name": "Bob", "guild": "Smogged", "role_ids": []},
                    444: {"name": "Sin registro", "guild": None, "role_ids": []}}
+        import regear_db
+        regear_db.init_schema(self.db)
+        conn = connect(self.db)
+        for cta, uid, amount, status in ((1, ALICE, 500, "approved"), (2, ALICE, 300, "approved"), (3, ALICE, 9, "rejected"), (1, BOB, 9, "pending")):
+            conn.execute("INSERT INTO regear_requests(guild_id, cta_id, user_id, cta_title, label, amount, status, photo, created_at) VALUES (?,?,?,'x','x',?,?,'x','x')",
+                         (GUILD, cta, uid, amount, status))
+        conn.close()
         with mock.patch("mainrole_db.all_mains", return_value={ALICE: healer}):
             p = statsweb.collect(self.db, GUILD, members)
         by = {x["discord_id"]: x for x in p["players"]}
@@ -82,6 +89,7 @@ class StatsWebTests(unittest.TestCase):
         self.assertEqual(a["bombs"], ["Bomb A"])
         self.assertEqual((a["loot_qty"], a["drop_qty"], a["loot_ctas"]), (7, 1, 1))
         self.assertEqual(a["detail"]["weapons"], [["2H_HOLYSTAFF", 1]])
+        self.assertEqual((a["detail"]["regear"], by[str(BOB)]["detail"]["regear"]), ([2, 800], [0, 0]))   # solo los aprobados
         self.assertNotIn("assists", a)
         self.assertNotIn("damage", a)
         self.assertEqual(len([w for w in p["warnings"] if w["discord_id"] == str(ALICE)]), 3)

@@ -2,7 +2,8 @@
 
 El bot sigue siendo la fuente (SQLite). Cada tanto arma una foto por cuenta de Discord (main + alters + nombres anteriores) y la manda
 en UN pedido a la función bot_stats_sync de Supabase (migración v26 de la web), con la misma clave del bot que las specs y las CTA
-(SMOGG_SPECS_KEY o /clave-specs). La web solo lee. No se mandan apuestas, economía, Wujupon, coaching ni daño.
+(SMOGG_SPECS_KEY o /clave-specs). La web solo lee. No se mandan apuestas, economía (salvo el total de regear), Wujupon,
+coaching ni daño.
 También manda winrate (por jugador, por party 1–4 y por bomb) y las stats de cada bomb (migración v28).
 
 También guarda, al terminar cada CTA, el total looteado / dropeado por personaje que sale del log de loot del recolector
@@ -125,6 +126,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
     import guildcheck_db as gdb
     import killboard_db as kb
     import mainrole_db as mdb
+    import regear_db
     import registration_db as rdb
 
     now = now or datetime.now(timezone.utc)
@@ -159,6 +161,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                 names.append(kb.norm(n))
         names_of[uid] = names
 
+    regears = regear_db.totals(db_path)
     players: List[dict] = []
     conn = connect(db_path)
     try:
@@ -205,6 +208,7 @@ def collect(db_path: str, guild_id: int, members: Dict[int, dict], now: Optional
                     "orbs": {k: [orbs[k][r] for r in odb.RARITIES] for k in odb.KINDS},
                     "guild_time": {g: [tenure.get(g, 0) // 3600, season.get(g, 0) // 3600] for g in set(tenure) | set(season)},
                     "fame_since": f.fama_desde.isoformat() if f and f.fama_desde else None,
+                    "regear": list(regears.get(uid, (0, 0))),            # [regears aprobados, Wuju Coins]
                     "season": rdb.SEASON_NUMBER, "joined": f.ingreso.isoformat() if f and f.ingreso else None,
                 },
             })

@@ -42,7 +42,7 @@ class StatsCardTests(unittest.TestCase):
     def test_dibujo_real_es_png(self):
         for rank in ("council", "municipal", "core", "member", None):
             self.assertTrue(self.real_render(dict(DATA, rank=rank)).startswith(b"\x89PNG"))
-        png = self.real_render(DATA)
+        png = self.real_render(dict(DATA, regear_n=3, regear_total=1500000))
         self.assertTrue(png.startswith(b"\x89PNG"))
         png = self.real_render(dict(DATA, has_kb=False, roles=[], main=None, cta_total=None))
         self.assertTrue(png.startswith(b"\x89PNG"))

@@ -20,6 +20,8 @@ import splits_db as sdb
 import cores_db as odb
 import chestaudit_db as ca
 import foco_db as fdb
+import economy_db as eco
+import regear_db
 from dbutil import connect
 from permisos import is_council_or_admin as can_manage
 
@@ -1190,6 +1192,7 @@ class KillboardCog(commands.Cog):
                       if loot_ctas else None)
         orbs = await self.run(odb.user_stats, target.id)                 # /core y /vortex que le dieron tiradas
         foco_total, foco_n = await self.run(fdb.user_total, target.id)   # tickets de Foco Donor cerrados como exitosos
+        regear_n, regear_total = (await self.run(regear_db.totals)).get(target.id, (0, 0))   # regears de CTA aprobados
         orbs_value = "\n".join(f"**{odb.KIND_LABEL[k]}** · " + " · ".join(f"{odb.RARITY_LABEL[r]} ({orbs[k][r]})" for r in odb.RARITIES)
                                 for k in odb.KINDS)
         if not s["attendance"]:
@@ -1234,6 +1237,8 @@ class KillboardCog(commands.Cog):
         if foco_n:
             emb.add_field(name="🔆 Foco donado", value=f"**{fdb.fmt_short(foco_total)}** en **{foco_n}** donación(es)",
                           inline=False)
+        if regear_n:
+            emb.add_field(name="🛡️ Regear recibido", value=f"**{regear_n}** · {eco.format_amount(regear_total)} Wuju Coins", inline=False)
         cta = None
         try:                                          # regla: guildcheck_db.ATTEND_RULE
             import guildcheck_db as gdb
@@ -1284,6 +1289,7 @@ class KillboardCog(commands.Cog):
                 "loot_avg": round(loot_avg, 1), "drop_avg": round(drop_avg, 1), "loot_ctas": loot_ctas,
                 "orbs": {k: [orbs[k][r] for r in odb.RARITIES] for k in odb.KINDS},
                 "foco_total": foco_total, "foco_n": foco_n, "foco_short": fdb.fmt_short(foco_total),
+                "regear_n": regear_n, "regear_total": regear_total,
                 "cta_total": cta[0] if cta else None, "cta_week": cta[1] if cta else 0, "cta_week_n": cta[2] if cta else 0,
                 "coach_avg": round(coach_avg, 1) if coach_n else None, "coach_n": coach_n,
                 "guild_time": [(g, tenure.get(g, 0) // 3600, season.get(g, 0) // 3600) for g in guilds],   # (guild, h total, h season)
