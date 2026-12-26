@@ -95,8 +95,13 @@ class RegearTests(DiscordBase):
     def photo(self, who, cta_id=1, ph=None):
         i = self.inter(who); run(self.cog.on_photo(i, cta_id, [ph or Photo()])); return i
 
-    def decide(self, who, ok, msg=None):
-        i = self.inter(who, self.review, msg or self.review.sent[-1]); run(self.cog.on_decide(i, ok)); return i
+    def decide(self, who, ok, msg=None, monto=None):
+        i = self.inter(who, self.review, msg or self.review.sent[-1])
+        run(self.cog.on_approve(i) if ok else self.cog.on_decide(i, False))
+        if not i.modals:
+            return i
+        modal = i.modals[-1]; modal.monto.value = modal.monto.default if monto is None else monto     # el monto viene puesto
+        i = self.inter(who, self.review, i.message); run(modal.on_submit(i)); return i
 
     # ---------- panel ----------
     def test_panel_muestra_la_ultima_cerrada(self):
@@ -160,6 +165,17 @@ class RegearTests(DiscordBase):
         self.assertEqual(len(self.ask(self.alice).modals), 1)
         self.photo(self.alice); self.decide(self.stf, True)
         self.assertEqual(self.bal(self.alice), 10)
+
+    def test_staff_cambia_el_monto(self):
+        self.rule("slot", "x3", 500000); self.cta(signups=[(self.alice, "2:1", None)]); self.publish(); self.photo(self.alice)
+        msg = self.review.sent[-1]
+        self.assertIn("sigue pendiente", self.decide(self.stf, True, monto="nada").text)
+        self.assertEqual(self.bal(self.alice), 0)
+        self.assertIn("300,000", self.decide(self.stf, True, monto="300k").text)
+        self.assertEqual(self.bal(self.alice), 300000)
+        monto = dict((f[0], f[1]) for f in msg.embeds[0].fields)["Monto"]
+        self.assertIn("300,000", monto); self.assertIn("en la lista: 500,000", monto)
+        self.assertEqual(self.web["rules"][0]["amount"], 500000)              # la lista no cambia
 
     def test_bomb_sin_build(self):
         b = bdb.create_bomb(self.db, GUILD_ID, "Norte", 9101, self.bob.id, 1); bdb.add_member(self.db, b["id"], self.alice.id, 1)

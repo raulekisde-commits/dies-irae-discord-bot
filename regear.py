@@ -75,7 +75,7 @@ class ReviewView(discord.ui.View):
 
     @discord.ui.button(label="Aprobar", style=discord.ButtonStyle.success, custom_id="regear:ok")
     async def ok(self, interaction: discord.Interaction, button):
-        await self.cog.on_decide(interaction, True)
+        await self.cog.on_approve(interaction)
 
     @discord.ui.button(label="Rechazar", style=discord.ButtonStyle.danger, custom_id="regear:no")
     async def no(self, interaction: discord.Interaction, button):
@@ -91,6 +91,23 @@ class DeathModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         await self.cog.on_photo(interaction, self.cta_id, list(getattr(self.upload, "values", None) or []))
+
+
+class ApproveModal(discord.ui.Modal, title="Aprobar regear"):
+    """El monto viene puesto con el de la lista (web o /regear); el Staff lo deja así o lo cambia solo para este pedido."""
+    monto = discord.ui.TextInput(label="Monto en Wuju Coins", max_length=20, required=True, placeholder="500000, 500k o 1.5m")
+
+    def __init__(self, cog: "RegearCog", amount: int):
+        super().__init__(timeout=600)
+        self.cog = cog
+        self.monto.default = eco.format_amount(amount)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            amount = eco.parse_amount_short(str(self.monto.value or ""))
+        except eco.AmountError as exc:
+            return await _say(interaction, f"❌ {exc} El pedido sigue pendiente.")
+        await self.cog.on_decide(interaction, True, amount)
 
 
 class RegearCog(commands.Cog):
@@ -347,7 +364,7 @@ class RegearCog(commands.Cog):
         e = discord.Embed(title=f"Regear #{req['id']}", description=f"**{state[0]}**", color=state[1])
         e.add_field(name="Jugador", value=f"<@{req['user_id']}>", inline=True)
         e.add_field(name="Slot", value=req["label"][:1024], inline=True)
-        e.add_field(name="Monto", value=coins(req["amount"]), inline=True)
+        e.add_field(name="Monto", value=coins(req["amount"]) + (f"\n(en la lista: {eco.format_amount(req['list_amount'])})" if req.get("list_amount") else ""), inline=True)
         e.add_field(name="CTA", value=discord.utils.escape_markdown(req["cta_title"])[:1024], inline=False)
         if req.get("decided_at"):
             e.add_field(name="Resuelto", value=f"<t:{int(datetime.fromisoformat(req['decided_at']).timestamp())}:f>", inline=False)
@@ -359,14 +376,24 @@ class RegearCog(commands.Cog):
             out.append(b)
         return out
 
-    async def on_decide(self, interaction: discord.Interaction, approve: bool):
+    async def on_approve(self, interaction: discord.Interaction):
+        if not is_staff_or_council(interaction.user):
+            return await _say(interaction, "🔒 Solo el Staff puede resolver los regear.")
+        req = await self.run(rdb.by_message, interaction.message.id)
+        if req is None:
+            return await _say(interaction, "❌ No encuentro este pedido.")
+        if req["status"] != "pending":
+            return await self.on_decide(interaction, True)        # ya resuelto: avisa y deja el mensaje al día
+        await interaction.response.send_modal(ApproveModal(self, req["amount"]))
+
+    async def on_decide(self, interaction: discord.Interaction, approve: bool, amount: Optional[int] = None):
         if not is_staff_or_council(interaction.user):
             return await _say(interaction, "🔒 Solo el Staff puede resolver los regear.")
         await interaction.response.defer(ephemeral=True, thinking=True)
         req = await self.run(rdb.by_message, interaction.message.id)
         if req is None:
             return await _say(interaction, "❌ No encuentro este pedido.")
-        applied, req = await self.run(rdb.decide, req["id"], approve, interaction.user.id)
+        applied, req = await self.run(rdb.decide, req["id"], approve, interaction.user.id, amount)
         try:
             await interaction.message.edit(embeds=self.review_embeds(req), view=None)     # queda como registro, sin botones y con las fotos
         except Exception:
