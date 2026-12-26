@@ -197,6 +197,13 @@ except Exception:
     async def setup_bombs(*_a, _imp_err=_imp_err):
         raise RuntimeError('No se pudo importar bombs.py (¿falta subirlo al repo?):\n' + _imp_err)
 try:
+    from regear import setup_regear
+except Exception:
+    import traceback as _tb
+    _imp_err = _tb.format_exc()
+    async def setup_regear(*_a, _imp_err=_imp_err):
+        raise RuntimeError('No se pudo importar regear.py (¿falta subirlo al repo?):\n' + _imp_err)
+try:
     from rolesmgmt import setup_rolesmgmt
 except Exception:
     import traceback as _tb
@@ -734,6 +741,7 @@ class MyBot(commands.Bot):
             await _safe_setup("exmiembros", setup_exmiembros, self, DB_PATH, GUILD_ID)
             await _safe_setup("mainrole", setup_mainrole, self, DB_PATH, GUILD_ID)
             await _safe_setup("bombs", setup_bombs, self, DB_PATH, GUILD_ID)
+            await _safe_setup("regear", setup_regear, self, DB_PATH, GUILD_ID)
             await _safe_setup("rolesmgmt", setup_rolesmgmt, self, DB_PATH, GUILD_ID)
             await _safe_setup("miembros", setup_miembros, self, DB_PATH, GUILD_ID)
             await _safe_setup("reactionroles", setup_reactionroles, self, DB_PATH, GUILD_ID)
@@ -6763,6 +6771,9 @@ async def cta_finish_run(run_id: int, actor_id: int, has_killboard: Optional[boo
     await cta_post_voice_lists(run_id)                                    # recién ahora hay datos de voz completos
     if not is_content:
         cta_spawn(cta_post_loot_file(run))                # loot mezclado de los recolectores, unos minutos después
+        regear = bot.get_cog("RegearCog")
+        if regear is not None:
+            cta_spawn(regear.load_cta(run_id))            # queda cargada en el panel de regear
     await cta_delete_thread(run)                          # el hilo donde se anotaron se borra al cerrar la CTA
     if cta_is_reset(run):
         await cta_reset_unpin(run)
@@ -8403,54 +8414,6 @@ class CTASlotOptionsView(discord.ui.View):
         await self._show(interaction, cta_remove_slot_option(int(self.composition["id"]), int(self.slot["id"]), name), "composition_slot_option_remove", name)
 
 
-class CTASlotBuildModal(discord.ui.Modal, title="Build de la posición"):
-    link = discord.ui.TextInput(label="Link de la build en albionzvz.com", max_length=300, required=False,
-                                placeholder="https://www.albionzvz.com/... · vacío o «quitar» = volver a la de la compo")
-
-    def __init__(self, composition: dict, slot: dict, actor_id: int):
-        super().__init__()
-        self.composition, self.slot, self.actor_id = composition, slot, actor_id
-
-    async def on_submit(self, interaction: discord.Interaction):
-        cid, gid = int(self.composition["id"]), int(self.composition["guild_id"])
-        pn, pos = int(self.slot["party_no"]), int(self.slot["position_no"])
-        text = str(self.link.value or "").strip()
-        if not text or text.casefold() == "quitar":
-            removed = await asyncio.to_thread(compoweb.clear_slot_build, DB_PATH, cid, pn, pos)
-            if removed:
-                cta_audit(gid, interaction.user.id, "composition_slot_build_clear", details=f"comp={cid}; P{pn}-{pos}")
-            return await interaction.response.send_message(
-                f"✅ P{pn}-{pos} vuelve a usar la build de la compo. El nombre y el rol se restauran con `/compo actualizar`." if removed
-                else f"P{pn}-{pos} no tenía una build puesta a mano.", ephemeral=True)
-        bid = compoweb.comp_id_from(text)
-        if not bid:
-            return await interaction.response.send_message("No encontré el ID de la build en ese link.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            data = await asyncio.to_thread(compoweb.fetch_build, DB_PATH, bid, True)
-            meta = compoweb.build_meta(bid, data)
-        except compoweb.WebError as exc:
-            return await interaction.followup.send(f"❌ {exc}", ephemeral=True)
-        except Exception as exc:
-            print(f"Build de la posición {bid}: {exc!r}")
-            return await interaction.followup.send("❌ No pude leer esa build (¿el link es de una build?).", ephemeral=True)
-        await asyncio.to_thread(compoweb.set_slot_build, DB_PATH, cid, pn, pos, meta)
-        guild = interaction.guild
-        names = _armas.weapon_names(DB_PATH, gid)
-        role_icon = (lambda rid: compoweb.icon_of_role(guild.get_role(int(rid)))) if guild is not None else None
-        defs, notes = compoweb.build_slot_defs(compoweb.apply_slot_builds(None, {(1, 1): meta}), {}, lambda w: _armas.role_for(DB_PATH, gid, w),
-                                               lambda l: _armas.discord_role_for(DB_PATH, gid, l), lambda w: names.get(w), role_icon)
-        d = defs[0]
-        role_name = cta_name_with_options(d["role_name"], cta_slot_options(int(self.slot["id"])))
-        db_execute("UPDATE cta_slots SET role_name=?, emoji=?, access_mode=?, role_ids_json=?, access_match='any' WHERE id=? AND composition_id=?",
-                   (role_name, d["emoji"], d["access_mode"], json.dumps(d["role_ids"]), self.slot["id"], cid))
-        db_execute("UPDATE cta_compositions SET updated_at=? WHERE id=?", (cta_now_iso(), cid))
-        cta_audit(gid, interaction.user.id, "composition_slot_build_set", details=f"comp={cid}; P{pn}-{pos}; build={bid}")
-        extra = cta_web_notes_text(notes, [])
-        await interaction.followup.send((f"✅ P{pn}-{pos} ahora usa la build **{meta['name']}** (se conserva al hacer `/compo actualizar`)."
-                                         + ("\n" + extra if extra else "") + cta_active_notice(cid))[:1990], ephemeral=True)
-
-
 class CTACompositionEditorView(discord.ui.View):
     def __init__(self, composition: dict, actor_id: int, party_filter: Optional[int] = None):
         super().__init__(timeout=300)
@@ -8482,7 +8445,7 @@ class CTACompositionEditorView(discord.ui.View):
         party_access = discord.ui.Button(label="Restringir party", style=discord.ButtonStyle.secondary, emoji="🛡️")
         move = discord.ui.Button(label="Mover / reordenar", style=discord.ButtonStyle.primary, emoji="↕️", disabled=not options)
         option = discord.ui.Button(label="Opciones del slot", style=discord.ButtonStyle.primary, emoji="🔀", disabled=not options)
-        build_link = discord.ui.Button(label="Link de build", style=discord.ButtonStyle.secondary, emoji="🔗", disabled=not options)
+        build_link = discord.ui.Button(label="Build de la posición", style=discord.ButtonStyle.secondary, emoji="🔗", disabled=not options)
         option.callback = self.slot_options
         build_link.callback = self.slot_build_link
         add.callback = self.add_slot
@@ -8563,12 +8526,17 @@ class CTACompositionEditorView(discord.ui.View):
         await interaction.response.send_message(view.text(), view=view, ephemeral=True)
 
     async def slot_build_link(self, interaction: discord.Interaction):
+        """Las builds se cambian en la web de Smogg. Acá solo se quita una build puesta a mano antes, que tapa la de la web."""
         slot = self._current_slot()
         if not slot:
             return await interaction.response.send_message("Elegí primero una posición.", ephemeral=True)
         if compoweb is None:
-            return await interaction.response.send_message("Las builds de AlbionZvZ no están disponibles ahora (revisá el log).", ephemeral=True)
-        await interaction.response.send_modal(CTASlotBuildModal(self.composition, slot, interaction.user.id))
+            return await interaction.response.send_message("Las builds de la web no están disponibles ahora (revisá el log).", ephemeral=True)
+        cid, pn, pos = int(self.composition["id"]), int(slot["party_no"]), int(slot["position_no"])
+        if await asyncio.to_thread(compoweb.clear_slot_build, DB_PATH, cid, pn, pos):
+            cta_audit(int(self.composition["guild_id"]), interaction.user.id, "composition_slot_build_clear", details=f"comp={cid}; P{pn}-{pos}")
+            return await interaction.response.send_message(f"✅ P{pn}-{pos} vuelve a usar la build de la compo. El nombre y el rol se restauran con `/compo actualizar`.", ephemeral=True)
+        await interaction.response.send_message("La build de cada posición se cambia en la web de Smogg (Composiciones). Después usá `/compo actualizar`.", ephemeral=True)
 
     async def delete_slot(self, interaction: discord.Interaction):
         slot = self._current_slot()
@@ -8838,7 +8806,7 @@ async def cta_name_autocomplete(interaction: discord.Interaction, current: str):
     return [app_commands.Choice(name=r["name"][:100], value=r["name"]) for r in rows]
 
 
-# ---------- /compo importar y /compo actualizar: composiciones desde albionzvz.com ----------
+# ---------- /compo importar y /compo actualizar: composiciones desde la web de Smogg ----------
 try:
     import compoweb
     import armas_roles as _armas
@@ -8846,7 +8814,7 @@ try:
 except Exception:
     import traceback as _tb
     compoweb = None
-    print("No se pudo cargar la importación desde AlbionZvZ (compoweb.py):\n" + _tb.format_exc())
+    print("No se pudo cargar la importación desde la web (compoweb.py):\n" + _tb.format_exc())
 
 
 def cta_web_load(guild_id: int, web_id: str, force: bool, comp_id: Optional[int] = None):
@@ -8876,12 +8844,35 @@ def cta_web_notes_text(notes: dict, failed: list) -> str:
     return "\n".join(out)
 
 
-@compo_group.command(name="importar", description="Importar una compo de albionzvz.com o de la web de Smogg como composición del bot")
-@app_commands.describe(nombre="Nombre que va a tener la composición en el bot", link="Link de la compo en albionzvz.com o de la web de Smogg",
+CTA_ONLY_SMOGG = ("Las composiciones salen de la web de Smogg. Si la tenés en AlbionZvZ, traela primero a la web (**Composiciones → Importar de albionzvz**), "
+                  "tocá **Compartir con el bot** y elegila acá.")
+
+
+async def cta_web_comp_id(text: str) -> Optional[str]:
+    """web_id de una compo de la web de Smogg a partir de su link, su token (autocompletado) o su nombre. None si no es de Smogg."""
+    text = (text or "").strip()
+    web_id = compoweb.comp_id_from(text)
+    if web_id:
+        return web_id if compoweb.is_smogg(web_id) else None
+    regear = bot.get_cog("RegearCog")
+    comps = await regear.web_comps() if regear is not None else []
+    hit = next((c for c in comps if text in (c["token"], c["name"])), None) or next((c for c in comps if c["name"].casefold() == text.casefold()), None)
+    return compoweb.SMOGG_PREFIX + hit["token"] if hit else None
+
+
+async def cta_web_comp_autocomplete(interaction: discord.Interaction, current: str):
+    regear = bot.get_cog("RegearCog")
+    comps = await regear.web_comps() if regear is not None else []
+    cur = (current or "").casefold()
+    return [app_commands.Choice(name=c["name"][:100], value=c["token"]) for c in comps if cur in c["name"].casefold()][:25]
+
+
+@compo_group.command(name="importar", description="Traer una composición de la web de Smogg al bot")
+@app_commands.describe(nombre="Nombre que va a tener la composición en el bot", compo="Composición de la web de Smogg (elegila de la lista o pegá su link)",
                        content="true = composición para /content (por defecto false)")
-async def compo_importar(interaction: discord.Interaction, nombre: str, link: str, content: bool = False):
+async def compo_importar(interaction: discord.Interaction, nombre: str, compo: str, content: bool = False):
     if compoweb is None:
-        return await interaction.response.send_message("La importación desde AlbionZvZ no está disponible (revisá el log).", ephemeral=True)
+        return await interaction.response.send_message("La importación desde la web de Smogg no está disponible (revisá el log).", ephemeral=True)
     if not is_council_or_admin(interaction.user):
         return await interaction.response.send_message("Solo el Council o los administradores pueden importar composiciones.", ephemeral=True)
     name = nombre.strip()
@@ -8889,9 +8880,9 @@ async def compo_importar(interaction: discord.Interaction, nombre: str, link: st
         return await interaction.response.send_message("Usá un nombre de 2 a 40 caracteres: letras, números, espacios, guiones o guion bajo.", ephemeral=True)
     if cta_get_composition(interaction.guild_id, name):
         return await interaction.response.send_message("Ya existe una composición con ese nombre. Para refrescarla desde la web usá `/compo actualizar`.", ephemeral=True)
-    web_id = compoweb.comp_id_from(link)
+    web_id = await cta_web_comp_id(compo)
     if not web_id:
-        return await interaction.response.send_message("No encontré la compo en ese link (tiene que ser `albionzvz.com/comps/…` o el link «Compartir con el bot» de la web de Smogg).", ephemeral=True)
+        return await interaction.response.send_message("No encontré esa composición. " + CTA_ONLY_SMOGG, ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     try:
         parsed, defs, notes, failed, n_builds = await asyncio.to_thread(cta_web_load, interaction.guild_id, web_id, False)
@@ -8917,9 +8908,13 @@ async def compo_importar(interaction: discord.Interaction, nombre: str, link: st
     await interaction.followup.send((text + ("\n\n" + extra if extra else ""))[:1990], ephemeral=True)
 
 
+compo_importar.autocomplete("compo")(cta_web_comp_autocomplete)
+
+
 class CTAWebUpdateView(discord.ui.View):
-    def __init__(self, comp_id: int, defs: list, web_id: str, url: str, actor_id: int, parsed: Optional[dict] = None):
+    def __init__(self, comp_id: int, defs: list, web_id: str, url: str, actor_id: int, parsed: Optional[dict] = None, relink: bool = False):
         super().__init__(timeout=180)
+        self.relink = relink                                 # la compo pasó a leerse de otro link: también cambia «Builds»
         self.comp_id, self.defs, self.web_id, self.url, self.actor_id, self.parsed = comp_id, defs, web_id, url, actor_id, parsed
         ok = discord.ui.Button(label="Aplicar cambios", style=discord.ButtonStyle.success)
         no = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.secondary)
@@ -8933,8 +8928,10 @@ class CTAWebUpdateView(discord.ui.View):
         await asyncio.to_thread(compoweb.save_link, DB_PATH, self.comp_id, self.web_id, self.url)
         if self.parsed is not None:
             await asyncio.to_thread(compoweb.save_parsed, DB_PATH, self.comp_id, self.parsed)
+        if self.relink:
+            db_execute("UPDATE cta_compositions SET builds_url=? WHERE id=?", (self.url, self.comp_id))
         cta_audit(interaction.guild_id, interaction.user.id, "composition_web_update", details=f"comp {self.comp_id} <- {self.web_id}")
-        await interaction.response.edit_message(content="✅ Composición actualizada desde AlbionZvZ." + cta_active_notice(self.comp_id), view=None)
+        await interaction.response.edit_message(content="✅ Composición actualizada desde la web de Smogg." + cta_active_notice(self.comp_id), view=None)
 
     async def cancel(self, interaction: discord.Interaction):
         if interaction.user.id != self.actor_id:
@@ -8942,19 +8939,28 @@ class CTAWebUpdateView(discord.ui.View):
         await interaction.response.edit_message(content="Operación cancelada: no se cambió nada.", view=None)
 
 
-@compo_group.command(name="actualizar", description="Volver a leer la compo desde albionzvz.com (muestra los cambios antes de aplicar)")
-@app_commands.describe(nombre="Composición importada de AlbionZvZ")
-async def compo_actualizar(interaction: discord.Interaction, nombre: str):
+@compo_group.command(name="actualizar", description="Volver a leer la compo desde la web de Smogg (muestra los cambios antes de aplicar)")
+@app_commands.describe(nombre="Composición del bot", compo="Solo para cambiar de dónde sale: composición de la web de Smogg")
+async def compo_actualizar(interaction: discord.Interaction, nombre: str, compo: Optional[str] = None):
     if compoweb is None:
-        return await interaction.response.send_message("La importación desde AlbionZvZ no está disponible (revisá el log).", ephemeral=True)
+        return await interaction.response.send_message("La importación desde la web de Smogg no está disponible (revisá el log).", ephemeral=True)
     if not is_council_or_admin(interaction.user):
         return await interaction.response.send_message("Solo el Council o los administradores pueden actualizar composiciones.", ephemeral=True)
     comp = cta_get_composition(interaction.guild_id, nombre)
     if not comp:
         return await interaction.response.send_message("No encontré esa composición.", ephemeral=True)
-    link = await asyncio.to_thread(compoweb.link_for, DB_PATH, comp["id"])
+    link, relink = await asyncio.to_thread(compoweb.link_for, DB_PATH, comp["id"]), False
+    if compo:
+        web_id = await cta_web_comp_id(compo)
+        if not web_id:
+            return await interaction.response.send_message("No encontré esa composición. " + CTA_ONLY_SMOGG, ephemeral=True)
+        if not link or link["web_id"] != web_id:              # pasa a leerse de otra compo: no espera el cooldown de la anterior
+            link = {"web_id": web_id, "url": compoweb.web_url(web_id), "last_sync_ts": 0}
+            relink = True
     if not link:
-        return await interaction.response.send_message("Esa composición no viene de AlbionZvZ (se crea con `/compo importar`).", ephemeral=True)
+        return await interaction.response.send_message("Esa composición no viene de la web. Para enlazarla, elegí la de Smogg en `compo`.", ephemeral=True)
+    if not compoweb.is_smogg(link["web_id"]):
+        return await interaction.response.send_message(f"**{comp['name']}** todavía sale de AlbionZvZ. {CTA_ONLY_SMOGG} Usá `/compo actualizar` con la opción `compo`.", ephemeral=True)
     wait = compoweb.cooldown_left(link)
     if wait:
         return await interaction.response.send_message(f"Se actualizó hace poco: esperá {wait // 60 + 1} min para volver a consultar el sitio.", ephemeral=True)
@@ -8981,12 +8987,15 @@ async def compo_actualizar(interaction: discord.Interaction, nombre: str):
     if not (d["changed"] or d["added"] or d["removed"]):
         await asyncio.to_thread(compoweb.save_link, DB_PATH, comp["id"], link["web_id"], link["url"])
         await asyncio.to_thread(compoweb.save_parsed, DB_PATH, comp["id"], parsed)
+        if relink:
+            db_execute("UPDATE cta_compositions SET builds_url=? WHERE id=?", (link["url"], comp["id"]))
         return await interaction.followup.send("\n".join(lines)[:1990] + "\nNo hay nada que cambiar.", ephemeral=True)
     lines.append("Las posiciones que editaste a mano se pisan con lo de la web (las opciones agregadas con 🔀 se conservan)." + cta_active_notice(comp["id"]))
-    await interaction.followup.send("\n".join(lines)[:1990], view=CTAWebUpdateView(comp["id"], defs, link["web_id"], link["url"], interaction.user.id, parsed), ephemeral=True)
+    await interaction.followup.send("\n".join(lines)[:1990], view=CTAWebUpdateView(comp["id"], defs, link["web_id"], link["url"], interaction.user.id, parsed, relink), ephemeral=True)
 
 
 compo_actualizar.autocomplete("nombre")(cta_name_autocomplete)
+compo_actualizar.autocomplete("compo")(cta_web_comp_autocomplete)
 
 
 async def cta_comp_parsed(comp: dict):
@@ -9066,7 +9075,7 @@ async def compo_ver_builds(interaction: discord.Interaction, nombre: str, build:
         print(f"/compo ver-builds: {exc!r}")
         return await interaction.followup.send("❌ No pude leer las builds ahora." + (f"\n🔗 {url}" if url else ""), ephemeral=True, suppress_embeds=True)
     if parsed is None:
-        return await interaction.followup.send(f"**{comp['name']}** no tiene builds detalladas (no viene de AlbionZvZ)." + (f"\n🔗 Builds: {url}" if url else "\nMirá sus posiciones con `/compo ver`."),
+        return await interaction.followup.send(f"**{comp['name']}** no tiene builds detalladas (no viene de la web)." + (f"\n🔗 Builds: {url}" if url else "\nMirá sus posiciones con `/compo ver`."),
                                                ephemeral=True, suppress_embeds=True)
     names = _armas.weapon_names(DB_PATH, interaction.guild_id)
     builds = compoweb.build_list(parsed, lambda w: names.get(w))
@@ -9103,7 +9112,7 @@ async def compo_ver_armaduras(interaction: discord.Interaction, nombre: str):
     try:
         parsed = await cta_comp_parsed(comp)
         if parsed is None:
-            return await interaction.followup.send(f"**{comp['name']}** no tiene builds detalladas (no viene de AlbionZvZ).", ephemeral=True)
+            return await interaction.followup.send(f"**{comp['name']}** no tiene builds detalladas (no viene de la web).", ephemeral=True)
         ids = list(dict.fromkeys(b for p in parsed.get("parties", []) for s in p.get("slots", []) for b in (s or [])[:1]
                                  if b != compoweb.FILL_BATTLEMOUNT_ID))
         builds = {}
@@ -9940,8 +9949,8 @@ async def topdeaths_cmd(ctx: commands.Context):
 # (sección, [(comando, quién puede usarlo, explicación breve)])
 HELP_SECTIONS = [
     ("🛡️ CTA y composiciones", [
-        ("/compo ver-builds nombre [build]", "Miembros", "Muestra las builds de una composición importada de AlbionZvZ: la lista con las posiciones donde se usa cada una y un menú para elegir una y ver su imagen (equipo, comida, poción y habilidades). Con `build` va directo a la imagen. Usa lo ya guardado: no consulta el sitio."),
-        ("/compo ver-armaduras nombre", "Miembros", "Cuántas armaduras de placas (pecho) hay en cada party de una composición importada de AlbionZvZ, por ejemplo P1: Royal Armor 3, Judicator Armor 3. Cuenta la build principal de cada posición."),
+        ("/compo ver-builds nombre [build]", "Miembros", "Muestra las builds de una composición importada de la web: la lista con las posiciones donde se usa cada una y un menú para elegir una y ver su imagen (equipo, comida, poción y habilidades). Con `build` va directo a la imagen. Usa lo ya guardado: no consulta el sitio."),
+        ("/compo ver-armaduras nombre", "Miembros", "Cuántas armaduras de placas (pecho) hay en cada party de una composición importada de la web, por ejemplo P1: Royal Armor 3, Judicator Armor 3. Cuenta la build principal de cada posición."),
         ("/cta nombre [titulo] [programar]", "Staff, Caller, Council", "Publica una CTA en el canal de CTA. Cada posición pide uno de los 11 roles de juego. No tiene tiempo: las inscripciones las cierra quien la publicó o el Council con el botón «Cerrar inscripciones» (ahí se crea el panel de stats con las tareas del killboard). El título por defecto es la fecha y hora UTC redondeada de publicación (ej: CTA 31/10 22 UTC). `programar` (HH:MM UTC) la publica más tarde con @everyone y @here. Al cerrar la inscripción se arma el hilo del split y se crea el panel del combatlog con su tarea; al cerrar la CTA se crea la tarea del split. El rol Bomb se anota escribiendo `bomb` en el hilo de la CTA (y se desanota con `- bomb`); van al split y cuentan como anotados, en una lista aparte del panel. El rol Combat Looter se anota con `cl` (y se desanota con `- cl`) y entra al split como looter. Staff, Caller y Council pueden anotar o sacar a otros con «@persona bomb», «@persona cl», «@persona - bomb» o «@persona - cl». Al cerrar o cancelar la CTA se borra su hilo."),
         ("/content nombre [tiempo]", "Content Creator, Council", "Publica una CTA de content en el canal donde se usa el comando: igual que /cta pero sin Bomb ni tareas de combatlog, y su split es split-ava. Solo acepta composiciones creadas con `/compo crear content:True`. Quien la lanza puede terminarla o cancelarla con los botones. En el hilo, el Content Creator anota o saca gente con «@persona 21» / «@persona -21»."),
         ("/cta-admin combatlog titulo", "Staff, Council", "Crea un panel de combatlog suelto (sin CTA) en el canal de combatlog, con su hilo y la copia privada: los botones Subir combatlog, Subir chestlog y Auditar funcionan igual que en el de una CTA."),
@@ -9957,7 +9966,8 @@ HELP_SECTIONS = [
         ("/compo crear · listar · ver · editar", "Council / Admin", "Crear y administrar composiciones (`/compo crear content:True` la marca para /content; por defecto false): parties, posiciones y roles necesarios para anotarse. En el editor, «Editar party completa» te muestra la lista de la party para reescribirla de una."),
         ("/compo duplicar · renombrar · eliminar", "Council / Admin", "Copiar, renombrar o borrar una composición."),
         ("/compo legacy nombre activar", "Council / Admin", f"true/false: si está activada, en cada /cta con esa composición la Party 1 es solo para el rol Legacy los primeros {CTA_LEGACY_MINUTES} minutos."),
-        ("/compo importar nombre link [content] · actualizar nombre", "Council / Admin", "Importa una compo de albionzvz.com (cada posición toma el rol de Discord según el arma) y la vuelve a leer del sitio cuando la modificás, mostrando los cambios antes de aplicar."),
+        ("/compo importar nombre compo [content] · actualizar nombre [compo]", "Council / Admin", "Trae una composición de la web de Smogg (cada posición toma el rol de Discord según el arma) y la vuelve a leer cuando la modificás, mostrando los cambios antes de aplicar. Las de AlbionZvZ se importan primero en la web (Composiciones → Importar de albionzvz). Con `compo` en actualizar, una composición que venía de AlbionZvZ pasa a usar la de Smogg."),
+        ("/regear build · slot · party · bomb · quitar · lista", "Staff, Council", "Qué builds, slots, parties y bombs tienen regear y cuántas Wuju Coins se pagan (lo mismo que Guild → Regear en la web). El panel para pedirlo se publica con `/panel regear`."),
         ("/compo builds nombre link", "Council / Admin", "Pone (o quita) el link de builds que aparece como «Builds» en el panel de la CTA."),
         ("/compo reglas listar|agregar|quitar|discord|restablecer", "Council / Admin", "Qué rol de combate (tank, healer, dps...) es cada arma. Viene con una lista por defecto y se puede editar."),
     ]),
