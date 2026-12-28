@@ -8600,6 +8600,30 @@ def cta_valid_composition_name(name: str) -> bool:
     return bool(CTA_NAME_RE.fullmatch(name or ""))
 
 
+def cta_smogg_links(guild_id: int) -> dict:
+    """{id de composición: link a la web de Smogg} de las compos de CTA (no content): la compo importada o, si no, el link de «Builds»."""
+    if compoweb is None:
+        return {}
+    rows = db_fetchall("""SELECT c.id, c.builds_url, l.web_id FROM cta_compositions c LEFT JOIN compoweb_links l ON l.composition_id=c.id
+                          WHERE c.guild_id=? AND c.content=0""", (guild_id,))
+    out = {}
+    for r in rows:
+        web_id = next((w for w in (r["web_id"], compoweb.comp_id_from(r["builds_url"])) if compoweb.is_smogg(w)), None)
+        if web_id:
+            out[r["id"]] = compoweb.web_url(web_id)
+    return out
+
+
+def cta_message_chunks(lines: list, limit: int = 1900) -> list:
+    """Une las líneas en mensajes que entran en el límite de Discord (2000 caracteres)."""
+    out = [""]
+    for line in lines:
+        if out[-1] and len(out[-1]) + len(line) + 1 > limit:
+            out.append("")
+        out[-1] += ("\n" if out[-1] else "") + line
+    return out
+
+
 class CTACompositionGroup(app_commands.Group):
     def __init__(self):
         super().__init__(name="compo", description="Administrar composiciones de Smogg")
@@ -8625,15 +8649,26 @@ class CTACompositionGroup(app_commands.Group):
         await interaction.response.send_message(f"✅ Composición **{name}** creada" + (" para `/content`" if content else "")
                                                 + ". Agregale posiciones con `/compo editar`.", ephemeral=True)
 
-    @app_commands.command(name="listar", description="Listar composiciones guardadas")
-    async def listar(self, interaction: discord.Interaction):
+    @app_commands.command(name="listar", description="Listar las composiciones de CTA con su link a la web de Smogg")
+    @app_commands.describe(todas="true = listado completo con parties y posiciones, incluye las de content (por defecto false)")
+    async def listar(self, interaction: discord.Interaction, todas: bool = False):
         if not await self._admin_check(interaction):
             return await interaction.response.send_message("Solo el Council o los administradores pueden listar composiciones.", ephemeral=True)
-        rows = db_fetchall("""SELECT c.name, c.track, COUNT(s.id) AS n, COUNT(DISTINCT s.party_no) AS p
-                              FROM cta_compositions c LEFT JOIN cta_slots s ON s.composition_id=c.id
-                              WHERE c.guild_id=? GROUP BY c.id ORDER BY c.name COLLATE NOCASE""", (interaction.guild_id,))
-        lines = [f"• **{r['name']}** · {r['p']} parties · {r['n']} posiciones" for r in rows]
-        await interaction.response.send_message("**Composiciones guardadas**\n" + ("\n".join(lines) if lines else "Todavía no hay composiciones."), ephemeral=True)
+        if todas:
+            rows = db_fetchall("""SELECT c.name, c.track, COUNT(s.id) AS n, COUNT(DISTINCT s.party_no) AS p
+                                  FROM cta_compositions c LEFT JOIN cta_slots s ON s.composition_id=c.id
+                                  WHERE c.guild_id=? GROUP BY c.id ORDER BY c.name COLLATE NOCASE""", (interaction.guild_id,))
+            title, empty = "**Composiciones guardadas**", "Todavía no hay composiciones."
+            lines = [f"• **{r['name']}** · {r['p']} parties · {r['n']} posiciones" for r in rows]
+        else:
+            rows = db_fetchall("SELECT id, name FROM cta_compositions WHERE guild_id=? AND content=0 ORDER BY name COLLATE NOCASE", (interaction.guild_id,))
+            links = cta_smogg_links(interaction.guild_id)
+            title, empty = "**Composiciones de CTA**", "Todavía no hay composiciones de CTA."
+            lines = [f"• **{r['name']}**" + (f" · 🔗 [Ver en la web]({links[r['id']]})" if r["id"] in links else "") for r in rows]
+        first, *rest = cta_message_chunks([title] + (lines or [empty]))
+        await interaction.response.send_message(first, ephemeral=True, suppress_embeds=True)
+        for text in rest:
+            await interaction.followup.send(text, ephemeral=True, suppress_embeds=True)
 
     @app_commands.command(name="ver", description="Ver una composición guardada")
     @app_commands.describe(nombre="Nombre de la composición")
