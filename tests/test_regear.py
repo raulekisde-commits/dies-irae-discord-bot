@@ -102,8 +102,8 @@ class RegearTests(DiscordBase):
             self.cog._cooldown.clear(); self.cog._web_check = -1e9            # como si hubiera pasado la espera
         i = self.inter(who, self.panelch, self.panelch.sent[n]); run(self.cog.on_ask(i)); return i
 
-    def photo(self, who, cta_id=1, ph=None):
-        i = self.inter(who); run(self.cog.on_photo(i, cta_id, [ph or Photo()])); return i
+    def photo(self, who, cta_id=1, ph=None, build=None):
+        i = self.inter(who); run(self.cog.on_photo(i, cta_id, [ph or Photo()], build)); return i
 
     def decide(self, who, ok, msg=None, monto=None, razon="No se ve la muerte"):
         i = self.inter(who, self.review, msg or self.review.sent[-1])
@@ -263,6 +263,25 @@ class RegearTests(DiscordBase):
         self.photo(self.alice)
         self.assertEqual(len(self.review.sent[-1].embeds), 1)
         self.decide(self.stf, True); self.assertEqual(self.bal(self.alice), 700)
+
+    def test_bomb_elige_build(self):
+        b = bdb.create_bomb(self.db, GUILD_ID, "Norte", 9101, self.bob.id, 1); bdb.add_member(self.db, b["id"], self.alice.id, 1)
+        self.web["bomb_builds"] = [{"id": f"b{n}", "name": f"Bomba {n}", "data": {"build": {"n": n}}} for n in range(30)]
+        self.rule("bomb", str(b["id"]), 700); self.rule("slot", "x3", 5)
+        self.cta(signups=[(self.stf, "2:1", None)], bombs=[(self.alice, None)]); self.publish()
+        self.assertIsNone(self.ask(self.stf).modals[0].build)                 # los slots de la compo no eligen
+        modal = self.ask(self.alice).modals[0]
+        self.assertEqual(len(modal.build.options), 25)
+        self.assertIn("Elegí la build", self.photo(self.alice).text); self.assertIn("Elegí la build", self.photo(self.alice, build="otra").text)
+        drawn = []
+        async def render(data, title): drawn.append((data, title)); return b"png"
+        with mock.patch.dict(sys.modules, {"buildcard": mock.Mock(render_async=render)}):
+            modal.build.values, modal.upload.values = ["b3"], [Photo()]
+            i = self.inter(self.alice); run(modal.on_submit(i)); self.assertIn("Bomb Norte · Bomba 3", i.text)
+        self.assertEqual(drawn, [({"build": {"n": 3}}, "Bomba 3")])
+        self.assertEqual(len(self.review.sent[-1].embeds), 2)
+        self.assertEqual(rdb.totals(self.db), {})                             # pendiente: todavía no cuenta
+        self.decide(self.stf, True, monto="650"); self.assertEqual(rdb.totals(self.db), {self.alice.id: (1, 650)})
 
     def test_aprobado_recien_en_la_web(self):
         self.cta(signups=[(self.alice, "2:1", None)]); self.publish()

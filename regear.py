@@ -87,14 +87,20 @@ class ReviewView(discord.ui.View):
 
 
 class DeathModal(discord.ui.Modal):
-    def __init__(self, cog: "RegearCog", cta_id: int):
+    """`builds` = builds para bombs, si se anotó como Bomb: elige con cuál murió."""
+    def __init__(self, cog: "RegearCog", cta_id: int, builds=()):
         super().__init__(title="Pedir regear", timeout=600)
-        self.cog, self.cta_id = cog, cta_id
+        self.cog, self.cta_id, self.build = cog, cta_id, None
+        if builds:
+            self.build = discord.ui.Select(placeholder="Elegí la build", options=[
+                discord.SelectOption(label=b["name"][:100], value=b["id"]) for b in builds[:25]])      # 25 = tope de Discord
+            self.add_item(discord.ui.Label(text="Build de bomb que usaste", component=self.build))
         self.upload = discord.ui.FileUpload(min_values=1, max_values=1, required=True)
         self.add_item(discord.ui.Label(text="Foto de tu muerte en la CTA", component=self.upload))
 
     async def on_submit(self, interaction: discord.Interaction):
-        await self.cog.on_photo(interaction, self.cta_id, list(getattr(self.upload, "values", None) or []))
+        await self.cog.on_photo(interaction, self.cta_id, list(getattr(self.upload, "values", None) or []),
+                                self.build.values[0] if self.build is not None and self.build.values else None)
 
 
 class ApproveModal(discord.ui.Modal, title="Aprobar regear"):
@@ -323,7 +329,7 @@ class RegearCog(commands.Cog):
 
     # ---------- pedido ----------
     async def evaluate(self, member, cta: dict) -> dict:
-        """{"error": texto} o {"label", "amount", "build"}. Usa la copia guardada de la lista."""
+        """{"error": texto} o {"label", "amount", "build", "bomb_builds"} (las que puede elegir una bomb). Usa la copia guardada de la lista."""
         su = await self.run(rdb.signup, cta["cta_id"], member.id)
         if su is None:
             return {"error": f"No estabas anotado en **{cta['title']}**, así que no podés pedir regear."}
@@ -335,7 +341,8 @@ class RegearCog(commands.Cog):
             ok = [b for b in mine if ("bomb", str(b["id"])) in rules]
             if not ok:
                 return {"error": "Te anotaste como Bomb y tu bomb no tiene regear aprobado.", "rules": True}
-            return {"label": f"Bomb {ok[0]['name']}", "amount": rules[("bomb", str(ok[0]["id"]))], "build": None}
+            return {"label": f"Bomb {ok[0]['name']}", "amount": rules[("bomb", str(ok[0]["id"]))], "build": None,
+                    "bomb_builds": data.get("bomb_builds") or []}
         pn, pos = su["slot"].split(":")
         name = (cta["slots"].get(su["slot"]) or {}).get("name") or "sin nombre"
         r = rdb.resolve_slot(data, cta, su["slot"], su["option"])
@@ -375,7 +382,7 @@ class RegearCog(commands.Cog):
             return self._already(req)
         ev = await self.evaluate(interaction.user, cta)
         if "error" not in ev:
-            await interaction.response.send_modal(DeathModal(self, cta["cta_id"]))
+            await interaction.response.send_modal(DeathModal(self, cta["cta_id"], ev.get("bomb_builds") or ()))
             return None
         if ev.get("rules") and time.monotonic() - self._web_check > COOLDOWN:
             # quizás lo aprobaron recién: se mira la lista de la web antes de decir que no (una vez cada COOLDOWN entre todos)
@@ -392,7 +399,7 @@ class RegearCog(commands.Cog):
                 return None
         return f"❌ {ev['error']}"
 
-    async def on_photo(self, interaction: discord.Interaction, cta_id: int, files) -> None:
+    async def on_photo(self, interaction: discord.Interaction, cta_id: int, files, build_id: Optional[str] = None) -> None:
         img = next((a for a in files if (getattr(a, "content_type", None) or "").split(";")[0] in IMAGE_EXT), None)
         if img is None:
             return await _say(interaction, "❌ Tiene que ser una imagen (PNG, JPG, WEBP o GIF). Tocá **Pedir regear** de nuevo.")
@@ -410,6 +417,11 @@ class RegearCog(commands.Cog):
         ev = await self.evaluate(interaction.user, cta)
         if "error" in ev:
             return await _say(interaction, f"❌ {ev['error']}")
+        if ev.get("bomb_builds"):
+            ev["build"] = next((b for b in ev["bomb_builds"] if b["id"] == build_id), None)
+            if ev["build"] is None:
+                return await _say(interaction, "❌ Elegí la build de bomb que usaste. Tocá **Pedir regear** de nuevo.")
+            ev["label"] += f" · {ev['build']['name']}"
         limit = getattr(interaction.guild, "filesize_limit", None)
         if limit and (getattr(img, "size", 0) or 0) > limit:
             return await _say(interaction, f"❌ La foto pesa demasiado (máximo {limit // 1048576} MB).")
@@ -442,7 +454,7 @@ class RegearCog(commands.Cog):
             return None
         try:
             import buildcard
-            data = await self.run(compoweb.fetch_build_any_age, build["id"])
+            data = build.get("data") or await self.run(compoweb.fetch_build_any_age, build["id"])     # las de bomb vienen con la lista
             return await buildcard.render_async(data, build["name"])
         except Exception as exc:
             print(f"[regear] sin imagen de la build {build['id']}: {exc!r}")

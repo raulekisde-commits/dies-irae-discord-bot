@@ -116,7 +116,7 @@ def get_cache(db_path: str, guild_id: int) -> dict:
 
 def set_cache(db_path: str, guild_id: int, data: dict) -> bool:
     """Guarda lo que mandó la web. True si cambió algo."""
-    clean = {k: list(data.get(k) or []) for k in ("rules", "builds", "comps")}
+    clean = {k: list(data.get(k) or []) for k in ("rules", "builds", "comps", "bomb_builds")}
     if clean == get_cache(db_path, guild_id):
         return False
     _write(db_path, "INSERT INTO regear_cache(guild_id, json, updated_at) VALUES (?,?,?) ON CONFLICT(guild_id) DO UPDATE SET "
@@ -285,6 +285,18 @@ def drop_request(db_path: str, request_id: int) -> None:
 
 def by_message(db_path: str, message_id: int) -> Optional[dict]:
     return _one(db_path, "SELECT * FROM regear_requests WHERE message_id=?", (message_id,))
+
+
+def totals(db_path: str) -> Dict[int, Tuple[int, int]]:
+    """{discord_id: (regears aprobados, Wuju Coins pagadas)}."""
+    conn = connect(db_path)
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='regear_requests'").fetchone() is None:
+            return {}
+        return {int(r["user_id"]): (int(r["n"]), int(r["t"])) for r in conn.execute(
+            "SELECT user_id, COUNT(*) AS n, SUM(amount) AS t FROM regear_requests WHERE status='approved' GROUP BY user_id")}
+    finally:
+        conn.close()
 
 
 def decide(db_path: str, request_id: int, approve: bool, actor_id: int, amount: Optional[int] = None,

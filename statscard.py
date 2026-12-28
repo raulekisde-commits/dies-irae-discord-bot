@@ -418,7 +418,7 @@ def render(data: dict, avatar: Optional[Image.Image] = None) -> bytes:
     has_kb = bool(data.get("has_kb"))
     main = data.get("main")
     HH, CH, MH, BH, G = 176, 150, 236, 318, 20               # BH: +56 para la fila de loot por CTA
-    OH = 132 + 56                                                   # franja de cores y vortex (+56: foco donado)
+    OH = 132 + 56 + 56                                              # franja de cores y vortex (+56: foco donado, +56: regear)
     gt = list(data.get("guild_time") or [])                          # [(guild, horas totales, horas en la season)]
     alters = [str(a) for a in (data.get("alters") or [])]
     TH = (64 + 48 * len(gt) + (40 if alters else 0)) if gt else 0    # franja de season (grande), antigüedad (chica) y alters
@@ -713,6 +713,15 @@ def render(data: dict, avatar: Optional[Image.Image] = None) -> bytes:
         fw_ = d.textlength(fv, font=pf(24, "Bold"))
         d.text((rx1 - fw_ - 12, fy4 + 11), f"en {fn_} " + ("donación" if fn_ == 1 else "donaciones"), font=pf(15, "Medium"),
                fill=MUTED, anchor="ra")
+
+    # regear de CTA aprobados y Wuju Coins recibidas
+    fy5 = fy4 + 56
+    d.line((lx0, fy5 - 6, rx1, fy5 - 6), fill=(42, 43, 50), width=1)
+    rn_ = int(data.get("regear_n") or 0)
+    _tracked(d, lx0, fy5 + 12, "Regears recibidos", pf(13, "Bold"), MUTED, 2.2)
+    d.text((lx1, fy5 + 4), _fmt(rn_), font=pf(24, "Bold"), fill=TEXT if rn_ else DIM, anchor="ra")
+    _tracked(d, rx0, fy5 + 12, "Wuju Coins de regear", pf(13, "Bold"), MUTED, 2.2)
+    d.text((rx1, fy5 + 4), _fmt(data.get("regear_total") or 0) if rn_ else "—", font=pf(24, "Bold"), fill=GOLD if rn_ else DIM, anchor="ra")
 
     # ---- I. season actual (grande) y antigüedad total (chica), por guild; alters abajo ----
     if TH:
