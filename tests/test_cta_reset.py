@@ -38,7 +38,11 @@ class CTAResetFuente(unittest.TestCase):
         self.assertIn("await cta_add_party(message, run, add_party.group(1))", hilo)
         cmd = self.src.split("async def cta_add_party(", 1)[1].split("\nasync def ", 1)[0]
         self.assertIn("cta_is_organizer(message.author)", cmd)
-        self.assertIn("cta_is_reset(run)", cmd)                                      # solo /reset
+        self.assertNotIn("cta_is_reset(run)", cmd)                                   # también en /cta
+        self.assertIn('run.get("kind") == "content"', cmd)                           # en /content no
+        ayuda = self.src.split("def cta_commands_text(", 1)[1].split("\n\n\n", 1)[0]
+        self.assertNotIn("cta_is_reset(run)", ayuda)
+        self.assertIn("!agregarparty", ayuda.split('if run.get("kind") != "content":', 1)[1])
         self.assertIn("db_immediate()", cmd)
         self.assertIn("cta_request_board_refresh(rid)", cmd)
         self.assertIn("CTA_RESET_MAX_SLOTS = 300", self.src)
