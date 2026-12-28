@@ -4850,7 +4850,7 @@ CTA_MIN_MINUTES = 10
 CTA_DEFAULT_MINUTES = 40
 CTA_MAX_MINUTES = 23 * 60 + 59
 CTA_MAX_SLOTS = 250
-CTA_RESET_MAX_SLOTS = 300        # /reset puede crecer con !agregarparty hasta acá (= splits_db.MAX_PEOPLE: más no entra en el split)
+CTA_RESET_MAX_SLOTS = 300        # /cta y /reset pueden crecer con !agregarparty hasta acá (= splits_db.MAX_PEOPLE: más no entra en el split)
 CTA_PANEL_MESSAGES = 3           # /cta reserva 3 mensajes seguidos (panel + 2) para que la lista larga no quede debajo de otros mensajes
 CTA_EMPTY_MSG = "\u200b"         # contenido de un mensaje reservado que todavía no se usa
 CTA_BOARD_CHAR_BUDGET = 5200      # el límite de Discord es 6000 caracteres de embeds por mensaje
@@ -5516,9 +5516,8 @@ def cta_commands_text(run: dict) -> str:
                  ("`!abrirparties [números]`", "abre las parties cerradas (sin números, todas; ej: `!abrirparties 5`)."),
                  ("`!lock @Rol` · `!unlock [@Rol]`", "quien tenga ese rol solo puede anotarse en posiciones de ese rol / lo quita (`!unlock` solo, todos)."),
                  ("`!libre @Rol` · `!nolibre [@Rol]`", "cualquiera puede anotarse en posiciones de ese rol aunque no lo tenga / lo quita."),
-                 ("`!flex [@Rol]`", "anotados en posiciones que no son de su rol main.")]
-    if cta_is_reset(run):
-        cmds += [("`!agregarparty [número]`", f"copia esa party (sin número, la última) y la agrega al final, hasta {CTA_RESET_MAX_SLOTS} posiciones.")]
+                 ("`!flex [@Rol]`", "anotados en posiciones que no son de su rol main."),
+                 ("`!agregarparty [número]`", f"copia esa party (sin número, la última) y la agrega al final, hasta {CTA_RESET_MAX_SLOTS} posiciones.")]
     return "🛠️ **Comandos del hilo (Staff, Caller, Council)**\n" + "\n".join(f"• {c}: {d}" for c, d in cmds)
 
 
@@ -7366,14 +7365,14 @@ def cta_copy_party(snapshot: dict, source: Optional[int], max_slots: int = CTA_R
 
 
 async def cta_add_party(message: discord.Message, run: dict, arg: str):
-    """«!agregarparty [número]» en el hilo de un /reset: copia esa party (sin número, la última) y la agrega al final.
+    """«!agregarparty [número]» en el hilo de una /cta o un /reset: copia esa party (sin número, la última) y la agrega al final.
     Los anotados no se mueven. Staff, Caller y Council."""
     if not cta_is_organizer(message.author):
         return await cta_reply_short(message, "Solo Staff, Caller y Council pueden usar `!agregarparty`.", 8)
-    if not cta_is_reset(run):
-        return await cta_reply_short(message, "`!agregarparty` solo funciona en el hilo de un `/reset`.", 10)
+    if run.get("kind") == "content":
+        return await cta_reply_short(message, "`!agregarparty` solo funciona en el hilo de una `/cta` o un `/reset`.", 10)
     if run["status"] != "open" or run.get("final_state") is not None:
-        return await cta_reply_short(message, "Las inscripciones de este reset ya están cerradas.", 10)
+        return await cta_reply_short(message, "Las inscripciones de esta CTA ya están cerradas.", 10)
     arg = (arg or "").strip()
     if arg and not (arg.isdigit() and 1 <= int(arg) <= 25):
         return await cta_reply_short(message, "Escribí el número de la party a copiar, ej: `!agregarparty 3`.", 10)
@@ -7383,7 +7382,7 @@ async def cta_add_party(message: discord.Message, run: dict, arg: str):
         snapshot = json.loads(row[0]) if row else {}
         try:
             if not row or row[1] != "open":
-                raise ValueError("Las inscripciones de este reset ya están cerradas.")
+                raise ValueError("Las inscripciones de esta CTA ya están cerradas.")
             src = int(arg) if arg else None
             new_no, added = cta_copy_party(snapshot, src)
         except ValueError as exc:
@@ -8600,6 +8599,30 @@ def cta_valid_composition_name(name: str) -> bool:
     return bool(CTA_NAME_RE.fullmatch(name or ""))
 
 
+def cta_smogg_links(guild_id: int) -> dict:
+    """{id de composición: link a la web de Smogg} de las compos de CTA (no content): la compo importada o, si no, el link de «Builds»."""
+    if compoweb is None:
+        return {}
+    rows = db_fetchall("""SELECT c.id, c.builds_url, l.web_id FROM cta_compositions c LEFT JOIN compoweb_links l ON l.composition_id=c.id
+                          WHERE c.guild_id=? AND c.content=0""", (guild_id,))
+    out = {}
+    for r in rows:
+        web_id = next((w for w in (r["web_id"], compoweb.comp_id_from(r["builds_url"])) if compoweb.is_smogg(w)), None)
+        if web_id:
+            out[r["id"]] = compoweb.web_url(web_id)
+    return out
+
+
+def cta_message_chunks(lines: list, limit: int = 1900) -> list:
+    """Une las líneas en mensajes que entran en el límite de Discord (2000 caracteres)."""
+    out = [""]
+    for line in lines:
+        if out[-1] and len(out[-1]) + len(line) + 1 > limit:
+            out.append("")
+        out[-1] += ("\n" if out[-1] else "") + line
+    return out
+
+
 class CTACompositionGroup(app_commands.Group):
     def __init__(self):
         super().__init__(name="compo", description="Administrar composiciones de Smogg")
@@ -8625,15 +8648,26 @@ class CTACompositionGroup(app_commands.Group):
         await interaction.response.send_message(f"✅ Composición **{name}** creada" + (" para `/content`" if content else "")
                                                 + ". Agregale posiciones con `/compo editar`.", ephemeral=True)
 
-    @app_commands.command(name="listar", description="Listar composiciones guardadas")
-    async def listar(self, interaction: discord.Interaction):
+    @app_commands.command(name="listar", description="Listar las composiciones de CTA con su link a la web de Smogg")
+    @app_commands.describe(todas="true = listado completo con parties y posiciones, incluye las de content (por defecto false)")
+    async def listar(self, interaction: discord.Interaction, todas: bool = False):
         if not await self._admin_check(interaction):
             return await interaction.response.send_message("Solo el Council o los administradores pueden listar composiciones.", ephemeral=True)
-        rows = db_fetchall("""SELECT c.name, c.track, COUNT(s.id) AS n, COUNT(DISTINCT s.party_no) AS p
-                              FROM cta_compositions c LEFT JOIN cta_slots s ON s.composition_id=c.id
-                              WHERE c.guild_id=? GROUP BY c.id ORDER BY c.name COLLATE NOCASE""", (interaction.guild_id,))
-        lines = [f"• **{r['name']}** · {r['p']} parties · {r['n']} posiciones" for r in rows]
-        await interaction.response.send_message("**Composiciones guardadas**\n" + ("\n".join(lines) if lines else "Todavía no hay composiciones."), ephemeral=True)
+        if todas:
+            rows = db_fetchall("""SELECT c.name, c.track, COUNT(s.id) AS n, COUNT(DISTINCT s.party_no) AS p
+                                  FROM cta_compositions c LEFT JOIN cta_slots s ON s.composition_id=c.id
+                                  WHERE c.guild_id=? GROUP BY c.id ORDER BY c.name COLLATE NOCASE""", (interaction.guild_id,))
+            title, empty = "**Composiciones guardadas**", "Todavía no hay composiciones."
+            lines = [f"• **{r['name']}** · {r['p']} parties · {r['n']} posiciones" for r in rows]
+        else:
+            rows = db_fetchall("SELECT id, name FROM cta_compositions WHERE guild_id=? AND content=0 ORDER BY name COLLATE NOCASE", (interaction.guild_id,))
+            links = cta_smogg_links(interaction.guild_id)
+            title, empty = "**Composiciones de CTA**", "Todavía no hay composiciones de CTA."
+            lines = [f"• **{r['name']}**" + (f" · 🔗 [Ver en la web]({links[r['id']]})" if r["id"] in links else "") for r in rows]
+        first, *rest = cta_message_chunks([title] + (lines or [empty]))
+        await interaction.response.send_message(first, ephemeral=True, suppress_embeds=True)
+        for text in rest:
+            await interaction.followup.send(text, ephemeral=True, suppress_embeds=True)
 
     @app_commands.command(name="ver", description="Ver una composición guardada")
     @app_commands.describe(nombre="Nombre de la composición")
